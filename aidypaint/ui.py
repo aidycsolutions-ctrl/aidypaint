@@ -106,7 +106,7 @@ CANVAS_BG = "#9AA7AD"
 IMAGE_FILTER_NAMES = ("*.png", "*.jpg", "*.jpeg", "*.bmp")
 
 TOOL_META: dict[Tool, tuple[str, str]] = {
-    Tool.SELECT: ("Selección", "Seleccionar; arrastra los cuadritos para redimensionar"),
+    Tool.SELECT: ("Selección", "Clic en una figura para tomarla, o arrastra un rectángulo. Bolita verde: girar"),
     Tool.PENCIL: ("Lápiz", "Trazo fino de 1 px"),
     Tool.BRUSH: ("Pincel", "Pincel redondo"),
     Tool.ERASER: ("Borrador", "Borrar al color de fondo"),
@@ -371,6 +371,7 @@ class PaintWindow(Gtk.Window):
         apply_branding(self)
 
         self.model = CanvasModel()
+        self.model.pointer_slop = 10.0
         self.model.changed_callbacks.append(self._on_model_changed)
         self.zoom = 1.0
         self._zoom_scroll_acc = 0.0
@@ -539,6 +540,14 @@ class PaintWindow(Gtk.Window):
                 ("Tercios", lambda: self._divide(lambda: self.model.divide_grid(3, 1))),
                 ("6 porciones", lambda: self._divide(lambda: self.model.divide_slices(6))),
                 ("8 porciones", lambda: self._divide(lambda: self.model.divide_slices(8))),
+                ("-", lambda: None),
+                ("Enviar al fondo (Ctrl+Mayús+↓)", lambda: self._reorder("back")),
+                ("Un paso atrás (Ctrl+↓)", lambda: self._reorder("backward")),
+                ("Un paso adelante (Ctrl+↑)", lambda: self._reorder("forward")),
+                ("Traer al frente (Ctrl+Mayús+↑)", lambda: self._reorder("front")),
+                ("-", lambda: None),
+                ("Girar 90° a la derecha", lambda: self._turn_figure(90)),
+                ("Girar 90° a la izquierda", lambda: self._turn_figure(-90)),
             ],
         )
         add_menu(
@@ -667,6 +676,7 @@ class PaintWindow(Gtk.Window):
         title.get_style_context().add_class("paint-section-title")
         box.pack_start(title, False, False, 0)
 
+        box.pack_start(self._build_figure_panel(), False, False, 0)
         box.pack_start(self._build_cut_panel(), False, False, 0)
 
         box.pack_start(Gtk.Label(label="Grosor", xalign=0), False, False, 0)
@@ -834,10 +844,42 @@ class PaintWindow(Gtk.Window):
         tip.set_markup(
             "<span size='small'>Texto: cuadro transparente\n"
             "Selección ± fondo = 2.º color\n"
-            "Cuadritos = redimensionar (Shift = proporción)</span>"
+            "Cuadritos = redimensionar (Shift = proporción)\n"
+            "Bolita verde = girar (Shift = 15°)</span>"
         )
         box.pack_end(tip, False, False, 0)
         return box
+
+    def _build_figure_panel(self) -> Gtk.Widget:
+        """Girar y ordenar: visible cuando hay algo seleccionado."""
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        title = Gtk.Label(label="Girar y ordenar", xalign=0)
+        title.get_style_context().add_class("paint-section-title")
+        panel.pack_start(title, False, False, 0)
+        grid = Gtk.Grid(row_spacing=4, column_spacing=4, column_homogeneous=True)
+        model = self.model
+        for index, (label, tip, handler) in enumerate(
+            (
+                ("↺ 90°", "Girar a la izquierda", lambda: model.rotate_selection(-90)),
+                ("↻ 90°", "Girar a la derecha", lambda: model.rotate_selection(90)),
+                ("Al fondo", "Detrás de todas las figuras (Ctrl+Mayús+↓)", lambda: model.reorder_selection("back")),
+                ("Al frente", "Delante de todas (Ctrl+Mayús+↑)", lambda: model.reorder_selection("front")),
+                ("↓ Atrás", "Detrás de la siguiente figura que toca (Ctrl+↓)", lambda: model.reorder_selection("backward")),
+                ("↑ Adelante", "Delante de la siguiente figura que toca (Ctrl+↑)", lambda: model.reorder_selection("forward")),
+            )
+        ):
+            btn = Gtk.Button(label=label)
+            btn.get_style_context().add_class("paint-soft")
+            btn.set_tooltip_text(tip)
+            btn.connect("clicked", lambda _b, cb=handler: cb())
+            grid.attach(btn, index % 2, index // 2, 1, 1)
+        panel.pack_start(grid, False, False, 0)
+        panel.pack_start(Gtk.Separator(), False, False, 0)
+        panel.show_all()
+        panel.set_no_show_all(True)
+        panel.hide()
+        self.figure_panel = panel
+        return panel
 
     def _build_cut_panel(self) -> Gtk.Widget:
         """Cortar y dividir: visible con las tijeras o con algo seleccionado."""
@@ -930,6 +972,7 @@ class PaintWindow(Gtk.Window):
     def _refresh_cut_panel(self) -> None:
         selected = self.model.selection is not None
         cutting_now = self.model.tool == Tool.CUT
+        self.figure_panel.set_visible(selected and self.model.tool == Tool.SELECT)
         self.cut_panel.set_visible(cutting_now or (selected and self.model.tool == Tool.SELECT))
         for btn in self._divide_buttons:
             btn.set_sensitive(selected)
@@ -982,7 +1025,17 @@ class PaintWindow(Gtk.Window):
         add(menu, "Copiar", self._copy)
         add(menu, "Eliminar", self._delete_selection)
         menu.append(Gtk.SeparatorMenuItem())
-        add(menu, "Rotar…", self._rotate_dialog)
+        turn = submenu("Girar")
+        add(turn, "90° a la derecha", lambda: model.rotate_selection(90))
+        add(turn, "90° a la izquierda", lambda: model.rotate_selection(-90))
+        add(turn, "Media vuelta", lambda: model.rotate_selection(180))
+        turn.append(Gtk.SeparatorMenuItem())
+        add(turn, "Otro ángulo…", self._rotate_dialog)
+        order = submenu("Ordenar")
+        add(order, "Enviar al fondo", lambda: model.reorder_selection("back"))
+        add(order, "Un paso atrás", lambda: model.reorder_selection("backward"))
+        add(order, "Un paso adelante", lambda: model.reorder_selection("forward"))
+        add(order, "Traer al frente", lambda: model.reorder_selection("front"))
 
         menu.attach_to_widget(self.drawing, None)
         menu.connect("selection-done", lambda m: GLib.idle_add(m.destroy))
@@ -1104,6 +1157,15 @@ class PaintWindow(Gtk.Window):
             self.model.divide_slices(a)
         else:
             self.model.divide_grid(a, b)
+
+    def _reorder(self, where: str) -> None:
+        if self.model.selection is None:
+            self._set_tool(Tool.CUT)  # sin selección: a la vista queda la explicación
+        self.model.reorder_selection(where)
+
+    def _turn_figure(self, degrees: float) -> None:
+        if self._require_selection():
+            self.model.rotate_selection(degrees)
 
     def _build_colors(self) -> Gtk.Box:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -1901,6 +1963,7 @@ class PaintWindow(Gtk.Window):
     def _set_zoom(self, value: float) -> None:
         self._crop_autofit = False
         self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, float(value)))
+        self.model.pointer_slop = max(4.0, 10.0 / self.zoom)
         self._sync_canvas_size()
         self.drawing.queue_draw()
         self._reposition_inline_text()
@@ -2540,7 +2603,7 @@ class PaintWindow(Gtk.Window):
     def _require_selection(self) -> bool:
         if self.model.selection is not None:
             return True
-        self._error("Selecciona o pega una forma primero.")
+        self._error("Haz clic en una figura con Selección, o pega una, primero.")
         return False
 
     def _nudge_step(self, event: Gdk.EventKey) -> int:
@@ -3065,7 +3128,7 @@ class PaintWindow(Gtk.Window):
         )
         dialog.format_secondary_text(
             "Editor de dibujo de AidyCOS.\n"
-            "Capas, cortar y dividir figuras, mover, rotar, extruir, perforar y PNG."
+            "Capas, cortar, dividir, girar y ordenar figuras, extruir, perforar y PNG."
         )
         dialog.run()
         dialog.destroy()
@@ -3159,6 +3222,13 @@ class PaintWindow(Gtk.Window):
             return True
         if ctrl and key == "e":
             self._extrude_dialog()
+            return True
+        if ctrl and key in {"up", "down"} and self.model.selection is not None:
+            far = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+            if key == "down":
+                self.model.reorder_selection("back" if far else "backward")
+            else:
+                self.model.reorder_selection("front" if far else "forward")
             return True
         if not ctrl and key == "k" and not isinstance(self.get_focus(), Gtk.Editable) and self._inline_text is None:
             self._set_tool(Tool.CUT)

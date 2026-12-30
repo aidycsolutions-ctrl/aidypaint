@@ -221,7 +221,7 @@ def figure_at(ink: bytes, w: int, h: int, x: float, y: float) -> Figure | None:
     return _figure_from(_flood(ink, w, h, px, py, diagonal=True), w, h)
 
 
-def figures_crossed(ink: bytes, w: int, h: int, start: Point, end: Point) -> list[Figure]:
+def figures_crossed(ink: bytes, w: int, h: int, start: Point, end: Point, *, holes: bool = True) -> list[Figure]:
     """Figuras que toca el trazo de corte, sin repetir."""
     found: list[Figure] = []
     steps = max(1, int(math.ceil(math.hypot(end[0] - start[0], end[1] - start[1]))))
@@ -239,24 +239,12 @@ def figures_crossed(ink: bytes, w: int, h: int, start: Point, end: Point) -> lis
             # Una figura mayor puede contener otra ya encontrada (venir de dentro).
             found = [old for old in found if not figure.contains(old.x + old.w / 2, old.y + old.h / 2)]
             found.append(figure)
-    if not found:
+    if not found and holes:
         # Trazo entero dentro del hueco de una figura de solo contorno.
         figure = figure_at(ink, w, h, (start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
         if figure is not None:
             found.append(figure)
     return found
-
-
-def figure_from_region(
-    surface: cairo.ImageSurface, x: int, y: int, background: tuple[int, int, int] | None
-) -> Figure | None:
-    """Todo lo dibujado en ``surface`` como una sola figura colocada en (x, y)."""
-    w, h = surface.get_width(), surface.get_height()
-    figure = _figure_from(ink_mask(surface, background), w, h)
-    if figure is not None:
-        figure.x += x
-        figure.y += y
-    return figure
 
 
 def mask_surface(mask: bytes, w: int, h: int) -> cairo.ImageSurface:

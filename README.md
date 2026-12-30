@@ -12,6 +12,8 @@ Visor de imágenes y editor de dibujo para Linux (GTK 3), con capas (estilo edic
   - *Cortar*: arrastra una línea sobre la figura y queda partida en dos (con `Shift`, recta o a 45°).
     Corta todas las figuras que cruza el trazo, en la capa activa.
   - *Tomar una pieza*: un clic con las tijeras la deja seleccionada para moverla, girarla o escalarla.
+  - *Clic derecho* sobre una figura (con las tijeras o con Selección): menú para dividirla en las
+    porciones que necesites, hasta 40, con vista previa en «Otra cantidad…».
   - *Dividir*: con una figura o un rectángulo seleccionado, en mitades, cuartos, diagonal, porciones
     (como una pizza) o una cuadrícula de columnas × filas.
   - «Separación» son los píxeles entre piezas y «Cerrar contornos» completa la línea del corte en las

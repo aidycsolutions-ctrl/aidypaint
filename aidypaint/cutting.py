@@ -24,6 +24,8 @@ BG_TOLERANCE = 16
 # Separación mínima: con menos, las piezas volverían a leerse como una sola figura.
 MIN_GAP = 3
 MAX_GAP = 60
+# Máximo de partes en cada división.
+MAX_PARTS = 40
 _FAR = 40000.0
 _INVERT = bytes([1, 0]) + bytes(254)
 _TO_ALPHA = bytes([0]) + bytes([255]) * 255
@@ -342,7 +344,11 @@ def plan_slices(box: tuple[float, float, float, float], count: int, gap: int) ->
         return plan_line((cx, cy + 1), (cx, cy), gap)
     step = 2 * math.pi / count
     # Alejarse del centro lo justo para que entre vecinas quede ``gap``.
-    away = gap / (2.0 * math.sin(step / 2.0))
+    # Con muchas porciones eso las lanzaría lejos: se juntan más.
+    spread = 1.0 / (2.0 * math.sin(step / 2.0))
+    # Los 2 px extra cubren el redondeo de cada pieza a píxeles enteros.
+    least = (MIN_GAP + 2) * spread
+    away = max(least, min(gap * spread, min(w, h) / 8.0))
     pieces, lines = [], []
     for index in range(count):
         a0 = -math.pi / 2 + index * step
@@ -354,6 +360,18 @@ def plan_slices(box: tuple[float, float, float, float], count: int, gap: int) ->
         pieces.append(Piece(polygon, int(round(math.cos(middle) * away)), int(round(math.sin(middle) * away))))
         lines.append(((cx, cy), (cx + math.cos(a0) * _FAR, cy + math.sin(a0) * _FAR)))
     return CutPlan(pieces, lines)
+
+
+def visible_segment(line: Segment, box: tuple[float, float, float, float]) -> Segment:
+    """Acorta un corte a los alrededores de la caja: en pantalla X11 no dibuja
+    trazos de decenas de miles de píxeles."""
+    (x0, y0), (x1, y1) = line
+    x, y, w, h = box
+    length = math.hypot(x1 - x0, y1 - y0) or 1.0
+    ux, uy = (x1 - x0) / length, (y1 - y0) / length
+    middle = (x + w / 2.0 - x0) * ux + (y + h / 2.0 - y0) * uy
+    a, b = (max(middle - w - h, min(middle + w + h, t)) for t in (0.0, length))
+    return ((x0 + ux * a, y0 + uy * a), (x0 + ux * b, y0 + uy * b))
 
 
 # ── Partir ───────────────────────────────────────────────────────────────

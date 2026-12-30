@@ -1413,6 +1413,12 @@ class CanvasModel:
         self._cut_say("Figura tomada: muévela, gírala o divídela.")
         return True
 
+    def select_for_menu(self, x: float, y: float) -> bool:
+        """Clic derecho: conserva la selección si el punto está en ella; si no, toma la figura."""
+        if self.selection is not None and self.selection.contains(x, y):
+            return True
+        return self.pick_figure(x, y)
+
     def cut_line(self, start: tuple[float, float], end: tuple[float, float]) -> bool:
         """Corta en dos cada figura que cruza el trazo."""
         self.clear_selection()
@@ -1438,7 +1444,7 @@ class CanvasModel:
 
     def divide_grid(self, cols: int, rows: int) -> bool:
         """Divide la figura seleccionada en columnas × filas."""
-        cols, rows = max(1, min(20, int(cols))), max(1, min(20, int(rows)))
+        cols, rows = (max(1, min(cutting.MAX_PARTS, int(value))) for value in (cols, rows))
         return self._divide(lambda box, gap: cutting.plan_grid(box, cols, rows, gap))
 
     def divide_diagonal(self, *, falling: bool = False) -> bool:
@@ -1454,26 +1460,36 @@ class CanvasModel:
 
     def divide_slices(self, count: int) -> bool:
         """Divide la figura seleccionada en porciones desde el centro."""
-        count = max(2, min(24, int(count)))
+        count = max(2, min(cutting.MAX_PARTS, int(count)))
         return self._divide(lambda box, gap: cutting.plan_slices(box, count, gap))
+
+    def division_target(self) -> tuple[cutting.Figure, cairo.ImageSurface, tuple[float, float, float, float]] | None:
+        """Lo que se dividiría ahora: figura, su dibujo y su caja (x, y, ancho, alto)."""
+        selection = self.selection
+        if selection is None:
+            return None
+        source = selection.floating
+        if source is None:
+            source = _crop_surface(self.surface, selection.x, selection.y, selection.w, selection.h)
+        background = cutting.layer_background(self.surface)
+        figure = cutting.figure_from_region(source, selection.x, selection.y, background)
+        if figure is None:
+            return None
+        # La figura trae 2 px de margen por lado; la caja real va sin ellos.
+        box = (figure.x + 2.0, figure.y + 2.0, figure.w - 4.0, figure.h - 4.0)
+        return (figure, self._figure_content(source, selection.x, selection.y, figure), box)
 
     def _divide(self, make_plan: Callable[[tuple[float, float, float, float], int], cutting.CutPlan]) -> bool:
         selection = self.selection
         if selection is None:
             self._cut_say("Primero haz clic con las tijeras en la figura que quieres dividir.")
             return False
-        background = cutting.layer_background(self.surface)
-        source = selection.floating
-        if source is None:
-            source = _crop_surface(self.surface, selection.x, selection.y, selection.w, selection.h)
-        figure = cutting.figure_from_region(source, selection.x, selection.y, background)
+        target = self.division_target()
         pieces = None
-        if figure is not None:
-            # La figura trae 2 px de margen por lado; la caja real va sin ellos.
-            box = (figure.x + 2.0, figure.y + 2.0, figure.w - 4.0, figure.h - 4.0)
-            content = self._figure_content(source, selection.x, selection.y, figure)
+        if target is not None:
+            figure, content, box = target
             pieces = self._split(figure, content, make_plan(box, self._cut_gap()))
-        if figure is None or pieces is None:
+        if pieces is None:
             self._cut_say("Esa selección no se puede dividir así.")
             return False
         # snapshot() pega la selección flotante para poder deshacer; las piezas
@@ -1482,7 +1498,7 @@ class CanvasModel:
         self.snapshot()
         self.active_layer.surface = under
         if selection.floating is None:
-            self._erase_figure(figure, background)
+            self._erase_figure(figure, cutting.layer_background(self.surface))
         self.selection = None
         self._stamp(pieces)
         self.tool = Tool.CUT

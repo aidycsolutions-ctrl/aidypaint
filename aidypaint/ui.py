@@ -20,7 +20,7 @@ from .animation_ui import _install_css as _install_animation_css
 from .branding import apply_branding, load_logo_pixbuf
 from .canvas import PALETTE, TEXT_FONT_CSS, CanvasModel, PaintColor, Tool, render_guide_preview
 from .crop import HANDLES, RATIOS, CropBox
-from .cutting import MAX_GAP, MIN_GAP
+from .cutting import MAX_GAP, MAX_PARTS, MIN_GAP, plan_grid, plan_slices, visible_segment
 from .guide import GUIDE_TEMPLATES, GuideTemplate
 from .icons import draw_tool_icon
 from .loader import WRITABLE_SUFFIXES, load_pixbuf
@@ -535,6 +535,7 @@ class PaintWindow(Gtk.Window):
                 ("Cuartos", lambda: self._divide(lambda: self.model.divide_grid(2, 2))),
                 ("Diagonal ╱", lambda: self._divide(self.model.divide_diagonal)),
                 ("Diagonal ╲", lambda: self._divide(lambda: self.model.divide_diagonal(falling=True))),
+                ("Dividir en las partes que quieras…", lambda: self._divide(self._divide_dialog)),
                 ("Tercios", lambda: self._divide(lambda: self.model.divide_grid(3, 1))),
                 ("6 porciones", lambda: self._divide(lambda: self.model.divide_slices(6))),
                 ("8 porciones", lambda: self._divide(lambda: self.model.divide_slices(8))),
@@ -879,7 +880,7 @@ class PaintWindow(Gtk.Window):
         panel.pack_start(halves, False, False, 0)
 
         slices = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        count = spin(2, 24, 6, "Número de porciones")
+        count = spin(2, MAX_PARTS, 6, "Número de porciones")
         slices.pack_start(count, False, False, 0)
         slices.pack_start(
             button("Porciones", "Como una pizza, desde el centro", lambda: model.divide_slices(count.get_value_as_int())),
@@ -890,8 +891,8 @@ class PaintWindow(Gtk.Window):
         panel.pack_start(slices, False, False, 0)
 
         grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        cols = spin(1, 20, 3, "Columnas")
-        rows = spin(1, 20, 3, "Filas")
+        cols = spin(1, MAX_PARTS, 3, "Columnas")
+        rows = spin(1, MAX_PARTS, 3, "Filas")
         grid.pack_start(cols, False, False, 0)
         grid.pack_start(Gtk.Label(label="×"), False, False, 0)
         grid.pack_start(rows, False, False, 0)
@@ -935,7 +936,7 @@ class PaintWindow(Gtk.Window):
         hint = self.model.cut_message
         if not hint:
             if cutting_now:
-                hint = "Arrastra una línea sobre la figura para cortarla, o haz clic en ella para dividirla."
+                hint = "Arrastra una línea sobre la figura para cortarla. Clic derecho en ella para dividirla."
             else:
                 hint = "Elige cómo dividir la selección."
         self.cut_hint.set_text(hint)
@@ -945,6 +946,164 @@ class PaintWindow(Gtk.Window):
         if self.model.selection is None:
             self._set_tool(Tool.CUT)
         action()
+
+    def _popup_figure_menu(self, event: Gdk.EventButton) -> None:
+        """Menú del clic derecho sobre una figura o selección."""
+        model = self.model
+        menu = Gtk.Menu()
+
+        def add(parent: Gtk.Menu, label: str, handler) -> None:
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda *_: handler())
+            parent.append(item)
+
+        def submenu(label: str) -> Gtk.Menu:
+            item = Gtk.MenuItem(label=label)
+            child = Gtk.Menu()
+            item.set_submenu(child)
+            menu.append(item)
+            return child
+
+        slices = submenu("Dividir en porciones")
+        for count in (2, 3, 4, 5, 6, 8, 10, 12):
+            add(slices, f"{count} porciones", lambda n=count: model.divide_slices(n))
+        slices.append(Gtk.SeparatorMenuItem())
+        add(slices, "Otra cantidad…", self._divide_dialog)
+        parts = submenu("Dividir en partes")
+        add(parts, "Mitades: izquierda y derecha", lambda: model.divide_grid(2, 1))
+        add(parts, "Mitades: arriba y abajo", lambda: model.divide_grid(1, 2))
+        add(parts, "Cuartos", lambda: model.divide_grid(2, 2))
+        add(parts, "Diagonal ╱", model.divide_diagonal)
+        add(parts, "Diagonal ╲", lambda: model.divide_diagonal(falling=True))
+        parts.append(Gtk.SeparatorMenuItem())
+        add(parts, "Tiras o cuadrícula…", lambda: self._divide_dialog("cols"))
+        menu.append(Gtk.SeparatorMenuItem())
+        add(menu, "Cortar", self._cut)
+        add(menu, "Copiar", self._copy)
+        add(menu, "Eliminar", self._delete_selection)
+        menu.append(Gtk.SeparatorMenuItem())
+        add(menu, "Rotar…", self._rotate_dialog)
+
+        menu.attach_to_widget(self.drawing, None)
+        menu.connect("selection-done", lambda m: GLib.idle_add(m.destroy))
+        menu.show_all()
+        menu.popup_at_pointer(event)
+
+    def _divide_dialog(self, shape: str = "slices") -> None:
+        """Dividir la selección en cualquier cantidad de partes, con vista previa."""
+        target = self.model.division_target()
+        if target is None:
+            if self.model.selection is not None:
+                self._error("No hay ningún dibujo en la selección.")
+            else:
+                self.model.divide_slices(2)  # sin selección: solo explica qué hacer
+            return
+        figure, content, box = target
+        dialog = Gtk.Dialog(title="Dividir figura", transient_for=self, modal=True)
+        dialog.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Dividir", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        area = dialog.get_content_area()
+        area.set_border_width(12)
+        area.set_spacing(8)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        area.add(row)
+        controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        preview = Gtk.DrawingArea()
+        preview.set_size_request(240, 240)
+        row.pack_start(controls, False, False, 0)
+        row.pack_start(preview, True, True, 0)
+
+        radios: dict[str, Gtk.RadioButton] = {}
+        first: Gtk.RadioButton | None = None
+        for key, label in (
+            ("slices", "Porciones, como una pizza"),
+            ("cols", "Tiras verticales"),
+            ("rows", "Tiras horizontales"),
+            ("grid", "Cuadrícula"),
+        ):
+            radio = Gtk.RadioButton.new_with_label_from_widget(first, label)
+            first = first or radio
+            radios[key] = radio
+            controls.pack_start(radio, False, False, 0)
+        radios[shape].set_active(True)
+
+        numbers = Gtk.Grid(row_spacing=6, column_spacing=8)
+        count_label = Gtk.Label(xalign=0)
+        count = Gtk.SpinButton.new_with_range(2, MAX_PARTS, 1)
+        count.set_value(6)
+        count.set_activates_default(True)
+        rows_label = Gtk.Label(label="Filas", xalign=0)
+        rows = Gtk.SpinButton.new_with_range(1, MAX_PARTS, 1)
+        rows.set_value(3)
+        rows.set_activates_default(True)
+        numbers.attach(count_label, 0, 0, 1, 1)
+        numbers.attach(count, 1, 0, 1, 1)
+        numbers.attach(rows_label, 0, 1, 1, 1)
+        numbers.attach(rows, 1, 1, 1, 1)
+        controls.pack_start(numbers, False, False, 0)
+
+        def typed(spin: Gtk.SpinButton) -> int:
+            """El número tal como se está escribiendo, sin esperar a Intro."""
+            text = spin.get_text().strip()
+            low, high = spin.get_range()
+            return int(max(low, min(high, int(text)))) if text.isdecimal() else spin.get_value_as_int()
+
+        def current() -> tuple[str, int, int]:
+            kind = next(key for key, radio in radios.items() if radio.get_active())
+            n = typed(count)
+            if kind == "rows":
+                return (kind, 1, n)
+            return (kind, n, typed(rows) if kind == "grid" else 1)
+
+        def refresh(*_args) -> None:
+            kind = current()[0]
+            count_label.set_text("Columnas" if kind == "grid" else "Cantidad")
+            rows_label.set_sensitive(kind == "grid")
+            rows.set_sensitive(kind == "grid")
+            preview.queue_draw()
+
+        def draw(widget: Gtk.DrawingArea, ctx: cairo.Context) -> bool:
+            kind, a, b = current()
+            alloc = widget.get_allocation()
+            ctx.set_source_rgb(1, 1, 1)
+            ctx.paint()
+            scale = min((alloc.width - 16) / figure.w, (alloc.height - 16) / figure.h, 4.0)
+            ctx.translate((alloc.width - figure.w * scale) / 2, (alloc.height - figure.h * scale) / 2)
+            ctx.scale(scale, scale)
+            ctx.set_source_surface(content, 0, 0)
+            ctx.paint()
+            ctx.rectangle(0, 0, figure.w, figure.h)
+            ctx.clip()
+            plan = plan_slices(box, a, MIN_GAP) if kind == "slices" else plan_grid(box, a, b, MIN_GAP)
+            for line in plan.lines:
+                (x0, y0), (x1, y1) = visible_segment(line, box)
+                ctx.move_to(x0 - figure.x, y0 - figure.y)
+                ctx.line_to(x1 - figure.x, y1 - figure.y)
+            ctx.set_source_rgba(1, 1, 1, 0.95)
+            ctx.set_line_width(4.0 / scale)
+            ctx.stroke_preserve()
+            ctx.set_source_rgb(0.85, 0.1, 0.15)
+            ctx.set_line_width(1.5 / scale)
+            ctx.stroke()
+            return False
+
+        preview.connect("draw", draw)
+        for radio in radios.values():
+            radio.connect("toggled", refresh)
+        count.connect("changed", refresh)
+        rows.connect("changed", refresh)
+        refresh()
+        dialog.show_all()
+        count.grab_focus()
+        response = dialog.run()
+        kind, a, b = current()
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+        if kind == "slices":
+            self.model.divide_slices(a)
+        else:
+            self.model.divide_grid(a, b)
 
     def _build_colors(self) -> Gtk.Box:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -1856,6 +2015,10 @@ class PaintWindow(Gtk.Window):
         if self.model.tool == Tool.TEXT and event.button == 1:
             sx, sy = self.model.snap_point(x, y)
             self._place_text(sx, sy)
+            return True
+        if event.button == 3 and self.model.tool in (Tool.SELECT, Tool.CUT):
+            if not event.state & Gdk.ModifierType.BUTTON1_MASK and self.model.select_for_menu(x, y):
+                self._popup_figure_menu(event)
             return True
         picked = self.model.begin_stroke(x, y, secondary=event.button == 3)
         if picked is not None:

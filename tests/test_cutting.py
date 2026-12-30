@@ -152,6 +152,29 @@ class CutTest(unittest.TestCase):
                     self.assertEqual(len(pieces(m)), expected)
                     self.assertIsNone(m.selection)
 
+    def test_any_number_of_slices(self):
+        for count in (5, 7, 13, 24, cutting.MAX_PARTS):
+            for gap in (cutting.MIN_GAP, 8, 30):
+                with self.subTest(count=count, gap=gap):
+                    m = model(700, 700)
+                    m.cut_gap = gap
+                    drag(m, Tool.ELLIPSE, 100, 100, 600, 600, filled=True)
+                    click(m, 350, 350)
+                    self.assertTrue(m.divide_slices(count))
+                    self.assertEqual(len(pieces(m)), count)
+
+    def test_right_click_picks_figure_or_keeps_selection(self):
+        m = model()
+        drag(m, Tool.RECT, 100, 100, 200, 200, filled=True)
+        m.tool = Tool.SELECT
+        self.assertFalse(m.select_for_menu(20, 20))
+        self.assertTrue(m.select_for_menu(150, 150))
+        picked = m.selection
+        self.assertIsNotNone(picked.floating)
+        self.assertTrue(m.select_for_menu(120, 120))
+        self.assertIs(m.selection, picked)
+        self.assertTrue(m.divide_slices(5))
+
     def test_divide_rectangle_selection_and_transparent_layer(self):
         m = model()
         m.add_layer()

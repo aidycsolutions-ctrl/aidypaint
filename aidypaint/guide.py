@@ -1,4 +1,4 @@
-"""Dibujo guiado de AidyPaint: plantillas para aprender a dibujar figura a figura.
+"""Dibujo guiado de AidyCPaint: plantillas para aprender a dibujar figura a figura.
 
 Cada plantilla (casa, carro, silla…) es una lista de pasos. Cada paso es una
 forma de la caja de herramientas (rectángulo, círculo, triángulo, línea…) con

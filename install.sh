@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Instalador de AidyPaint para cualquier Linux (no requiere AidyCOS).
+# Instalador de AidyCPaint para cualquier Linux (no requiere AidyCOS).
 #
 #   curl -fsSL https://raw.githubusercontent.com/aidycsolutions-ctrl/aidypaint/main/install.sh | bash
 #
@@ -8,7 +8,7 @@
 # Opciones:
 #   --user        instala solo para tu usuario en ~/.local (por defecto)
 #   --system      instala para todos en /opt/aidyc/aidypaint + /usr/local/bin (pide sudo)
-#   --default     además, abre las imágenes con el visor de AidyPaint (solo tu usuario)
+#   --default     además, abre las imágenes con el visor de AidyCPaint (solo tu usuario)
 #   --no-deps     no intenta instalar GTK, PyGObject, Cairo ni Pillow
 #   --ref REF     rama o tag a descargar cuando no hay copia local (por defecto: main)
 set -euo pipefail
@@ -44,12 +44,12 @@ if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 if [[ -z "$SRC" || ! -f "$SRC/aidypaint/__main__.py" ]]; then
-  command -v curl >/dev/null 2>&1 || { echo "Falta curl para descargar AidyPaint." >&2; exit 1; }
-  say "Descargando AidyPaint ($REF)…"
+  command -v curl >/dev/null 2>&1 || { echo "Falta curl para descargar AidyCPaint." >&2; exit 1; }
+  say "Descargando AidyCPaint ($REF)…"
   mkdir "$TMP/src"
   curl -fsSL "https://github.com/${REPO}/archive/${REF}.tar.gz" | tar -xz -C "$TMP/src"
   SRC="$(find "$TMP/src" -mindepth 1 -maxdepth 1 -type d | head -n1)"
-  [[ -f "$SRC/aidypaint/__main__.py" ]] || { echo "La descarga no contiene AidyPaint." >&2; exit 1; }
+  [[ -f "$SRC/aidypaint/__main__.py" ]] || { echo "La descarga no contiene AidyCPaint." >&2; exit 1; }
 fi
 
 SUDO=""
@@ -94,7 +94,7 @@ install_deps() {
 if [[ "$DEPS" == 1 ]] && ! { has_required && has_pillow; }; then
   install_deps
 fi
-has_required || warn "Faltan GTK 3, PyGObject o pycairo: AidyPaint no abrirá hasta instalarlos."
+has_required || warn "Faltan GTK 3, PyGObject o pycairo: AidyCPaint no abrirá hasta instalarlos."
 has_pillow || warn "Sin Pillow: no podrá exportar GIF y quizá no abra WebP."
 
 # --- Instalación -----------------------------------------------------------
@@ -104,7 +104,7 @@ if [[ "$SYSTEM" == 1 ]]; then
   SHARE="/usr/share"
   RUN="$SUDO"
   if dpkg-query -W -f='${Status}' aidypaint 2>/dev/null | grep -q "install ok"; then
-    echo "AidyPaint ya está instalado como paquete .deb: actualízalo con el .deb nuevo." >&2
+    echo "AidyCPaint ya está instalado como paquete .deb: actualízalo con el .deb nuevo." >&2
     exit 1
   fi
 else
@@ -147,11 +147,11 @@ $RUN gtk-update-icon-cache -f "$SHARE/icons/hicolor" >/dev/null 2>&1 || true
 $RUN update-desktop-database "$SHARE/applications" >/dev/null 2>&1 || true
 
 if [[ "$MAKE_DEFAULT" == 1 ]]; then
-  say "Las imágenes se abrirán con el visor de AidyPaint"
+  say "Las imágenes se abrirán con el visor de AidyCPaint"
   python3 -B "$SRC/aidypaint/mime.py" "${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list" --force
 fi
 
-say "AidyPaint instalado."
+say "AidyCPaint instalado."
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) warn "$BIN_DIR no está en tu PATH; el menú de aplicaciones sí lo encuentra." ;;

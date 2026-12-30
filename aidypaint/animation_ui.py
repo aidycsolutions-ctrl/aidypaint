@@ -1,4 +1,4 @@
-"""Ventana «Animación» de AidyPaint: simulador de movimiento con varias imágenes.
+"""Ventana «Animación» de AidyCPaint: simulador de movimiento con varias imágenes.
 
 La lógica (orden, pausas, exportar) está en ``animation.py``; aquí solo va la
 ventana GTK. La lista de fotogramas es de la ventana principal (``host``),
@@ -108,7 +108,7 @@ def _soft_button(label: str, tip: str, handler) -> Gtk.Button:
 
 class AnimatorWindow(Gtk.Window):
     def __init__(self, host: AnimationHost, parent: Gtk.Window | None = None) -> None:
-        super().__init__(title="AidyPaint — Animación")
+        super().__init__(title="AidyCPaint — Animación")
         _install_css()
         self.host = host
         self.model = host.anim

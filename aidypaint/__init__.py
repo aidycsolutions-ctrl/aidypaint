@@ -1,3 +1,3 @@
-"""AidyPaint: dibujo raster de AidyCOS."""
+"""AidyCPaint: dibujo raster de AidyCOS."""
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"

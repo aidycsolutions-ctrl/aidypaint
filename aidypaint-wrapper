@@ -5,7 +5,7 @@ if [ -d /opt/aidyc/aidypaint ]; then
 elif [ -d "${HOME}/.local/share/aidypaint" ]; then
   ROOT="${HOME}/.local/share/aidypaint"
 else
-  echo "AidyPaint no está instalada." >&2
+  echo "AidyCPaint no está instalada." >&2
   exit 1
 fi
 export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"

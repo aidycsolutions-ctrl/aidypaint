@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=AidyPaint
+Name=AidyCPaint
 GenericName=Editor de dibujo
 Comment=Dibujo raster de AidyCOS: pincel, formas, relleno y PNG
 Exec=aidypaint ui %f
@@ -11,5 +11,5 @@ Terminal=false
 Categories=Graphics;2DGraphics;RasterGraphics;
 MimeType=image/png;image/jpeg;image/bmp;
 StartupNotify=true
-Keywords=paint;dibujo;pincel;imagen;png;aidypaint;
+Keywords=paint;dibujo;pincel;imagen;png;aidypaint;aidycpaint;cortar;dividir;
 StartupWMClass=aidypaint

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Construye los paquetes para distribuir AidyPaint fuera de AidyCOS:
+# Construye los paquetes para distribuir AidyCPaint fuera de AidyCOS:
 #
 #   dist/aidypaint_<versión>_all.deb   Debian, Ubuntu, Mint… (sudo apt install ./archivo.deb)
 #   dist/aidypaint-<versión>.tar.gz    cualquier Linux (descomprimir y ./install.sh)
@@ -66,7 +66,7 @@ Recommends: python3-pil, librsvg2-common, adwaita-icon-theme
 Maintainer: AidyC Solutions <noreply@github.com>
 Homepage: https://github.com/aidycsolutions-ctrl/aidypaint
 Description: Visor de imágenes y editor de dibujo ligero (GTK 3)
- AidyPaint abre las imágenes en un visor rápido, con zoom y paso entre las
+ AidyCPaint abre las imágenes en un visor rápido, con zoom y paso entre las
  de la carpeta, y las edita con capas, pinceles, formas y texto. Recorta en
  cuadrado, 16:9, 9:16 y otras proporciones, enseña a dibujar paso a paso y
  crea animaciones.

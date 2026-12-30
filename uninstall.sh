@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Desinstala AidyPaint instalado con install.sh. Tus imágenes no se tocan.
+# Desinstala AidyCPaint instalado con install.sh. Tus imágenes no se tocan.
 #
 #   ./uninstall.sh            quita la instalación de tu usuario (~/.local)
 #   ./uninstall.sh --system   quita la de todos los usuarios (/opt/aidyc, pide sudo)
@@ -18,7 +18,7 @@ esac
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ "$SYSTEM" == 1 ]] && dpkg-query -W -f='${Status}' aidypaint 2>/dev/null | grep -q "install ok"; then
-  echo "AidyPaint está instalado como paquete: usa  sudo apt remove aidypaint" >&2
+  echo "AidyCPaint está instalado como paquete: usa  sudo apt remove aidypaint" >&2
   exit 1
 fi
 
@@ -44,4 +44,4 @@ $RUN rm -rf "${APP_DIR:?}"
 $RUN rm -f "$BIN" "$SHARE/applications/aidypaint.desktop" "$SHARE/applications/aidypaint-visor.desktop" \
   "$SHARE/pixmaps/aidypaint.png" "$SHARE"/icons/hicolor/*/apps/aidypaint.png
 $RUN update-desktop-database "$SHARE/applications" >/dev/null 2>&1 || true
-echo "AidyPaint desinstalado."
+echo "AidyCPaint desinstalado."

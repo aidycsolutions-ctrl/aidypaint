@@ -86,6 +86,19 @@ def draw_tool_icon(ctx: cairo.Context, tool: Tool, size: float = 28.0) -> None:
         ctx.fill_preserve()
         ink(1.2)
         ctx.stroke()
+    elif tool == Tool.CUT:
+        # Tijeras abiertas: dos hojas cruzadas y dos ojos.
+        ink(1.8)
+        ctx.move_to(ox + 4, oy + 2)
+        ctx.line_to(ox + box * 0.66, oy + box * 0.66)
+        ctx.move_to(ox + box - 4, oy + 2)
+        ctx.line_to(ox + box * 0.34, oy + box * 0.66)
+        ctx.stroke()
+        ctx.set_source_rgb(0.85, 0.1, 0.15)
+        for cx in (0.25, 0.75):
+            ctx.new_sub_path()
+            ctx.arc(ox + box * cx, oy + box * 0.8, 3.0, 0, 2 * math.pi)
+        ctx.stroke()
     elif tool == Tool.TEXT:
         ink(1.5)
         ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)

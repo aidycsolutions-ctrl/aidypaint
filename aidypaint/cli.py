@@ -10,7 +10,7 @@ from . import __version__
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="aidypaint",
-        description="AidyPaint: dibujo de AidyCOS",
+        description="AidyCPaint: dibujo de AidyCOS",
     )
     parser.add_argument("--version", action="version", version=f"aidypaint {__version__}")
     parser.add_argument(

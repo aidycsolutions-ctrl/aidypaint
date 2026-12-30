@@ -1,4 +1,4 @@
-"""Window class and theme icon for AidyPaint."""
+"""Window class and theme icon for AidyCPaint."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
 APP_ID = "aidypaint"
-APP_NAME = "AidyPaint"
+APP_NAME = "AidyCPaint"
 VIEWER_ID = "aidypaint-visor"
 VIEWER_NAME = "Visor de imágenes"
 ICON_CANDIDATES = (

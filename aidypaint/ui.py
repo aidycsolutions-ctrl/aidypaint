@@ -20,6 +20,7 @@ from .animation_ui import _install_css as _install_animation_css
 from .branding import apply_branding, load_logo_pixbuf
 from .canvas import PALETTE, TEXT_FONT_CSS, CanvasModel, PaintColor, Tool, render_guide_preview
 from .crop import HANDLES, RATIOS, CropBox
+from .cutting import MAX_GAP, MIN_GAP
 from .guide import GUIDE_TEMPLATES, GuideTemplate
 from .icons import draw_tool_icon
 from .loader import WRITABLE_SUFFIXES, load_pixbuf
@@ -111,6 +112,7 @@ TOOL_META: dict[Tool, tuple[str, str]] = {
     Tool.ERASER: ("Borrador", "Borrar al color de fondo"),
     Tool.FILL: ("Relleno", "Cubo de pintura"),
     Tool.PICKER: ("Gotero", "Tomar color del lienzo"),
+    Tool.CUT: ("Cortar figura", "Arrastra una línea para partir la figura; clic para tomar una pieza (K)"),
     Tool.TEXT: ("Texto", "Escribir letras en el lienzo"),
     Tool.LINE: ("Línea", "Línea recta"),
     Tool.RECT: ("Rectángulo", "Rectángulo"),
@@ -362,7 +364,7 @@ def _pixbuf_from_surface(surface: cairo.ImageSurface) -> GdkPixbuf.Pixbuf:
 
 class PaintWindow(Gtk.Window):
     def __init__(self, open_path: str | None = None, *, crop: bool = False) -> None:
-        super().__init__(title="AidyPaint")
+        super().__init__(title="AidyCPaint")
         self.set_default_size(1180, 780)
         self.set_border_width(0)
         self.get_style_context().add_class("aidypaint")
@@ -448,7 +450,7 @@ class PaintWindow(Gtk.Window):
         if logo is not None:
             header.pack_start(Gtk.Image.new_from_pixbuf(logo), False, False, 0)
         title = Gtk.Label()
-        title.set_markup("<b>AidyPaint</b>")
+        title.set_markup("<b>AidyCPaint</b>")
         title.set_xalign(0)
         header.pack_start(title, False, False, 0)
         header.pack_start(Gtk.Label(label=""), True, True, 0)
@@ -521,6 +523,21 @@ class PaintWindow(Gtk.Window):
                 ("Perforar selección", lambda: self._perforate(False)),
                 ("Perforar en todas las capas", lambda: self._perforate(True)),
                 ("Brillo / contraste…", self._brightness_dialog),
+            ],
+        )
+        add_menu(
+            "Figura",
+            [
+                ("✂ Cortar con una línea (K)", lambda: self._set_tool(Tool.CUT)),
+                ("-", lambda: None),
+                ("Mitades: izquierda y derecha", lambda: self._divide(lambda: self.model.divide_grid(2, 1))),
+                ("Mitades: arriba y abajo", lambda: self._divide(lambda: self.model.divide_grid(1, 2))),
+                ("Cuartos", lambda: self._divide(lambda: self.model.divide_grid(2, 2))),
+                ("Diagonal ╱", lambda: self._divide(self.model.divide_diagonal)),
+                ("Diagonal ╲", lambda: self._divide(lambda: self.model.divide_diagonal(falling=True))),
+                ("Tercios", lambda: self._divide(lambda: self.model.divide_grid(3, 1))),
+                ("6 porciones", lambda: self._divide(lambda: self.model.divide_slices(6))),
+                ("8 porciones", lambda: self._divide(lambda: self.model.divide_slices(8))),
             ],
         )
         add_menu(
@@ -613,6 +630,7 @@ class PaintWindow(Gtk.Window):
             Tool.FILL,
             Tool.PICKER,
             Tool.TEXT,
+            Tool.CUT,
         )
         for index, tool in enumerate(main_tools):
             tools_grid.attach(self._icon_button(tool), index % 2, index // 2, 1, 1)
@@ -647,6 +665,8 @@ class PaintWindow(Gtk.Window):
         title = Gtk.Label(label="Opciones", xalign=0)
         title.get_style_context().add_class("paint-section-title")
         box.pack_start(title, False, False, 0)
+
+        box.pack_start(self._build_cut_panel(), False, False, 0)
 
         box.pack_start(Gtk.Label(label="Grosor", xalign=0), False, False, 0)
         self.size_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 64, 1)
@@ -817,6 +837,114 @@ class PaintWindow(Gtk.Window):
         )
         box.pack_end(tip, False, False, 0)
         return box
+
+    def _build_cut_panel(self) -> Gtk.Widget:
+        """Cortar y dividir: visible con las tijeras o con algo seleccionado."""
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        title = Gtk.Label(label="Cortar y dividir", xalign=0)
+        title.get_style_context().add_class("paint-section-title")
+        panel.pack_start(title, False, False, 0)
+        self.cut_hint = Gtk.Label(xalign=0)
+        self.cut_hint.set_line_wrap(True)
+        self.cut_hint.set_max_width_chars(20)
+        panel.pack_start(self.cut_hint, False, False, 0)
+
+        def button(label: str, tip: str, handler) -> Gtk.Button:
+            btn = Gtk.Button(label=label)
+            btn.get_style_context().add_class("paint-soft")
+            btn.set_tooltip_text(tip)
+            btn.connect("clicked", lambda *_: handler())
+            self._divide_buttons.append(btn)
+            return btn
+
+        def spin(low: int, high: int, value: int, tip: str) -> Gtk.SpinButton:
+            entry = Gtk.SpinButton.new_with_range(low, high, 1)
+            entry.set_value(value)
+            entry.set_width_chars(2)
+            entry.set_tooltip_text(tip)
+            return entry
+
+        self._divide_buttons: list[Gtk.Button] = []
+        model = self.model
+        halves = Gtk.Grid(row_spacing=4, column_spacing=4, column_homogeneous=True)
+        for index, (label, tip, handler) in enumerate(
+            (
+                ("◧ Mitades", "Izquierda y derecha", lambda: model.divide_grid(2, 1)),
+                ("⬒ Mitades", "Arriba y abajo", lambda: model.divide_grid(1, 2)),
+                ("⊞ Cuartos", "Cuatro partes", lambda: model.divide_grid(2, 2)),
+                ("◩ Diagonal", "De esquina a esquina", model.divide_diagonal),
+            )
+        ):
+            halves.attach(button(label, tip, handler), index % 2, index // 2, 1, 1)
+        panel.pack_start(halves, False, False, 0)
+
+        slices = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        count = spin(2, 24, 6, "Número de porciones")
+        slices.pack_start(count, False, False, 0)
+        slices.pack_start(
+            button("Porciones", "Como una pizza, desde el centro", lambda: model.divide_slices(count.get_value_as_int())),
+            True,
+            True,
+            0,
+        )
+        panel.pack_start(slices, False, False, 0)
+
+        grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        cols = spin(1, 20, 3, "Columnas")
+        rows = spin(1, 20, 3, "Filas")
+        grid.pack_start(cols, False, False, 0)
+        grid.pack_start(Gtk.Label(label="×"), False, False, 0)
+        grid.pack_start(rows, False, False, 0)
+        panel.pack_start(grid, False, False, 0)
+        panel.pack_start(
+            button(
+                "Dividir en cuadrícula",
+                "Columnas × filas",
+                lambda: model.divide_grid(cols.get_value_as_int(), rows.get_value_as_int()),
+            ),
+            False,
+            False,
+            0,
+        )
+
+        gap_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        gap_row.pack_start(Gtk.Label(label="Separación", xalign=0), True, True, 0)
+        gap = spin(MIN_GAP, MAX_GAP, model.cut_gap, "Píxeles entre una pieza y otra")
+        gap.connect("value-changed", lambda s: setattr(model, "cut_gap", s.get_value_as_int()))
+        gap_row.pack_start(gap, False, False, 0)
+        panel.pack_start(gap_row, False, False, 0)
+        close = Gtk.CheckButton(label="Cerrar contornos")
+        close.set_active(model.cut_close)
+        close.set_tooltip_text("Si la figura es solo contorno, dibuja la línea que falta por donde se cortó")
+        close.connect("toggled", lambda b: setattr(model, "cut_close", b.get_active()))
+        panel.pack_start(close, False, False, 0)
+        panel.pack_start(Gtk.Separator(), False, False, 0)
+
+        panel.show_all()
+        panel.set_no_show_all(True)
+        panel.hide()
+        self.cut_panel = panel
+        return panel
+
+    def _refresh_cut_panel(self) -> None:
+        selected = self.model.selection is not None
+        cutting_now = self.model.tool == Tool.CUT
+        self.cut_panel.set_visible(cutting_now or (selected and self.model.tool == Tool.SELECT))
+        for btn in self._divide_buttons:
+            btn.set_sensitive(selected)
+        hint = self.model.cut_message
+        if not hint:
+            if cutting_now:
+                hint = "Arrastra una línea sobre la figura para cortarla, o haz clic en ella para dividirla."
+            else:
+                hint = "Elige cómo dividir la selección."
+        self.cut_hint.set_text(hint)
+
+    def _divide(self, action) -> None:
+        """Dividir desde el menú: sin selección, prepara las tijeras y lo explica."""
+        if self.model.selection is None:
+            self._set_tool(Tool.CUT)
+        action()
 
     def _build_colors(self) -> Gtk.Box:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -1136,7 +1264,7 @@ class PaintWindow(Gtk.Window):
         buttons.set_valign(Gtk.Align.CENTER)
         self.guide_back_btn = self._guide_button("◀ Atrás", "Volver al paso anterior", self._guide_back)
         self.guide_help_btn = self._guide_button(
-            "✨ Hazlo por mí", "AidyPaint dibuja esta pieza por ti", self._guide_draw_for_me
+            "✨ Hazlo por mí", "AidyCPaint dibuja esta pieza por ti", self._guide_draw_for_me
         )
         self.guide_skip_btn = self._guide_button("Saltar ▶", "Pasar al siguiente paso sin dibujar", self._guide_skip)
         self.guide_other_btn = self._guide_button("🎨 Otro dibujo", "Elegir otro dibujo", self._open_guide_picker)
@@ -1517,6 +1645,7 @@ class PaintWindow(Gtk.Window):
         self._crop_cancel()
         if tool != Tool.TEXT:
             self._commit_inline_text()
+        self.model.cut_message = ""
         if tool != Tool.SELECT:
             self.model.clear_selection()
         self.model.tool = tool
@@ -1781,12 +1910,13 @@ class PaintWindow(Gtk.Window):
                 ctx.add_class("active")
             else:
                 ctx.remove_class("active")
-        title = "AidyPaint"
+        title = "AidyCPaint"
         if self.model.path:
-            title = f"AidyPaint — {Path(self.model.path).name}"
+            title = f"AidyCPaint — {Path(self.model.path).name}"
         if self.model.dirty:
             title = "• " + title
         self.set_title(title)
+        self._refresh_cut_panel()
         tool_name = TOOL_META.get(self.model.tool, (self.model.tool.value, ""))[0]
         zoom_pct = int(round(self.zoom * 100))
         if hasattr(self, "zoom_label"):
@@ -2768,11 +2898,11 @@ class PaintWindow(Gtk.Window):
             modal=True,
             message_type=Gtk.MessageType.INFO,
             buttons=Gtk.ButtonsType.OK,
-            text="AidyPaint",
+            text="AidyCPaint",
         )
         dialog.format_secondary_text(
             "Editor de dibujo de AidyCOS.\n"
-            "Capas, flechas para mover selección, rotar, extruir, perforar y PNG."
+            "Capas, cortar y dividir figuras, mover, rotar, extruir, perforar y PNG."
         )
         dialog.run()
         dialog.destroy()
@@ -2867,6 +2997,9 @@ class PaintWindow(Gtk.Window):
         if ctrl and key == "e":
             self._extrude_dialog()
             return True
+        if not ctrl and key == "k" and not isinstance(self.get_focus(), Gtk.Editable) and self._inline_text is None:
+            self._set_tool(Tool.CUT)
+            return True
         if self._anim_mode and not ctrl and key in {"page_up", "prior"}:
             self._anim_step(-1)
             return True
@@ -2877,7 +3010,7 @@ class PaintWindow(Gtk.Window):
 
 
 def _force_light_theme() -> None:
-    """AidyPaint es claro por diseño: con el tema oscuro del sistema los campos
+    """AidyCPaint es claro por diseño: con el tema oscuro del sistema los campos
     y los menús salían oscuros sobre fondo claro y no se distinguían."""
     settings = Gtk.Settings.get_default()
     if settings is None:

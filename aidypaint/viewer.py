@@ -1,4 +1,4 @@
-"""Visor de imágenes: solo mira. «Editar» abre la imagen en AidyPaint.
+"""Visor de imágenes: solo mira. «Editar» abre la imagen en AidyCPaint.
 
 No importa el editor, para abrir rápido en equipos modestos.
 """
@@ -144,14 +144,14 @@ class ViewerWindow(Gtk.Window):
         bar.pack_start(self.info, True, True, 0)
 
         self.edit_button = Gtk.Button(label="Editar")
-        self.edit_button.set_tooltip_text("Editar en AidyPaint (Ctrl+E)")
+        self.edit_button.set_tooltip_text("Editar en AidyCPaint (Ctrl+E)")
         self.edit_button.set_can_focus(False)
         self.edit_button.get_style_context().add_class("visor-edit")
         self.edit_button.connect("clicked", lambda *_: self.edit())
         bar.pack_end(self.edit_button, False, False, 4)
 
         self.crop_button = Gtk.Button(label="Recortar")
-        self.crop_button.set_tooltip_text("Recortar en AidyPaint: cuadrado, 16:9, 9:16… (C)")
+        self.crop_button.set_tooltip_text("Recortar en AidyCPaint: cuadrado, 16:9, 9:16… (C)")
         self.crop_button.set_can_focus(False)
         self.crop_button.connect("clicked", lambda *_: self.edit("recortar"))
         bar.pack_end(self.crop_button, False, False, 0)
@@ -286,7 +286,7 @@ class ViewerWindow(Gtk.Window):
                 modal=True,
                 message_type=Gtk.MessageType.ERROR,
                 buttons=Gtk.ButtonsType.CLOSE,
-                text=f"No se pudo abrir AidyPaint: {exc}",
+                text=f"No se pudo abrir AidyCPaint: {exc}",
             )
             dialog.run()
             dialog.destroy()

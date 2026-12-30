@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the AidyPaint icon at the hicolor sizes."""
+"""Draw the AidyCPaint icon at the hicolor sizes."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-# AidyPaint
+# AidyCPaint
 
 Visor de imágenes y editor de dibujo para Linux (GTK 3), con capas (estilo edición Photoshop ligera).
 
@@ -8,6 +8,15 @@ Visor de imágenes y editor de dibujo para Linux (GTK 3), con capas (estilo edic
 - Cuadrícula guía (Opciones o menú Ver).
 - Herramientas: selección, lápiz, pincel (con opacidad), borrador, relleno, gotero y texto.
 - Formas: línea, rectángulo, redondeado, elipse, triángulo, rombo y flecha.
+- **Cortar y dividir figuras** (tijeras de la caja de herramientas, menú «Figura» o tecla `K`):
+  - *Cortar*: arrastra una línea sobre la figura y queda partida en dos (con `Shift`, recta o a 45°).
+    Corta todas las figuras que cruza el trazo, en la capa activa.
+  - *Tomar una pieza*: un clic con las tijeras la deja seleccionada para moverla, girarla o escalarla.
+  - *Dividir*: con una figura o un rectángulo seleccionado, en mitades, cuartos, diagonal, porciones
+    (como una pizza) o una cuadrícula de columnas × filas.
+  - «Separación» son los píxeles entre piezas y «Cerrar contornos» completa la línea del corte en las
+    figuras sin relleno. Dos figuras que se tocan cuentan como una sola: para partir solo una,
+    dibújala en otra capa.
 - Zoom: botones +/−, menú Ver, `Ctrl` + rueda, `Ctrl++` / `Ctrl+-` / `Ctrl+0`.
 - Color 1 / Color 2, paleta inferior y «Editar colores…».
 - Abrir / guardar PNG compuesto (también JPEG/BMP).
@@ -31,7 +40,7 @@ Visor de imágenes y editor de dibujo para Linux (GTK 3), con capas (estilo edic
   - Exporta PNG numerados, hoja de sprites PNG o GIF animado (este necesita `python3-pil`).
     Al salir avisa si la animación no se ha exportado.
   - Las imágenes de más de 1280 px se reducen al importarlas para no llenar la RAM.
-- AidyPaint usa siempre su tema claro (aunque el sistema esté en oscuro) y en Hyprland la
+- AidyCPaint usa siempre su tema claro (aunque el sistema esté en oscuro) y en Hyprland la
   ventana es opaca (`config/aidycos.lua`), para ver los colores tal cual. Las columnas de
   herramientas y opciones tienen scroll, así la paleta se ve también en pantallas de 768 px.
 
@@ -41,7 +50,7 @@ Visor de imágenes y editor de dibujo para Linux (GTK 3), con capas (estilo edic
 - **Visor de imágenes** (`aidypaint ver`): es lo que se abre al hacer doble clic en una imagen.
   Solo mira, nunca cambia el archivo: zoom con la rueda, `+` / `−`, `0` ajustar, `1` tamaño real;
   arrastrar para moverse, `←` / `→` para las demás de la carpeta, `R` girar la vista, `F11` pantalla
-  completa. **Editar** (`Ctrl+E`) abre la imagen en AidyPaint. El instalador lo deja como
+  completa. **Editar** (`Ctrl+E`) abre la imagen en AidyCPaint. El instalador lo deja como
   predeterminado sin pisar otro programa que hayas elegido tú.
 
 ```bash

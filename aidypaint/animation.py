@@ -1,4 +1,4 @@
-"""Simulador de animación de AidyPaint: lista de fotogramas y reproducción.
+"""Simulador de animación de AidyCPaint: lista de fotogramas y reproducción.
 
 Sirve para dos cosas:
 

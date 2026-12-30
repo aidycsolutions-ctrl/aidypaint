@@ -1,4 +1,4 @@
-"""Cairo canvas with layers, tools and undo for AidyPaint."""
+"""Cairo canvas with layers, tools and undo for AidyCPaint."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Pango, PangoCairo  # noqa: E402
 
+from . import cutting  # noqa: E402
 from .guide import GuideSession, GuideStep, GuideTemplate, fit_template, step_box  # noqa: E402
 
 # Prefer a color-emoji capable stack when available (Debian: fonts-noto-color-emoji).
@@ -36,6 +37,7 @@ class Tool(str, Enum):
     TRIANGLE = "triangle"
     DIAMOND = "diamond"
     ARROW = "arrow"
+    CUT = "cut"
 
 
 SHAPE_TOOLS = frozenset(
@@ -716,6 +718,10 @@ class CanvasModel:
         self.text_size = 24.0
         self.filled_shapes = False
         self.select_include_background = True
+        # Tijeras: separación entre piezas y si las figuras huecas se cierran.
+        self.cut_gap = 8
+        self.cut_close = True
+        self.cut_message = ""
         self.dirty = False
         self.path: str | None = None
         self.selection: Selection | None = None
@@ -737,6 +743,7 @@ class CanvasModel:
         self._resize_origin_sel: tuple[int, int, int, int] | None = None
         self._resize_source: cairo.ImageSurface | None = None
         self.pointer_slop = 8.0
+        self._cut_press: tuple[float, float] = (0.0, 0.0)
         self._layer_counter = 1
         self.guide: GuideSession | None = None
         self.changed_callbacks: list[Callable[[], None]] = []
@@ -817,6 +824,7 @@ class CanvasModel:
     def undo(self) -> None:
         if not self._undo:
             return
+        self.cut_message = ""
         self._commit_floating_selection()
         self._redo.append(DocSnapshot(self._clone_layers(), self.active, *self._guide_marker()))
         snap = self._undo.pop()
@@ -1338,6 +1346,150 @@ class CanvasModel:
         self.notify()
         return True
 
+    # ── Cortes y divisiones ──────────────────────────────────────────────
+
+    def _cut_say(self, message: str) -> None:
+        self.cut_message = message
+        self.notify()
+
+    def _figure_mask(self, figure: cutting.Figure) -> cairo.ImageSurface:
+        mask = figure.solid if self.select_include_background else figure.ink
+        return cutting.mask_surface(mask, figure.w, figure.h)
+
+    def _figure_content(self, source: cairo.ImageSurface, x: int, y: int, figure: cutting.Figure) -> cairo.ImageSurface:
+        """Copia la figura desde ``source``, que está colocada en (x, y)."""
+        out = cairo.ImageSurface(cairo.FORMAT_ARGB32, figure.w, figure.h)
+        ctx = cairo.Context(out)
+        ctx.set_source_surface(source, x - figure.x, y - figure.y)
+        ctx.mask_surface(self._figure_mask(figure), 0, 0)
+        return out
+
+    def _erase_figure(self, figure: cutting.Figure, background: tuple[int, int, int] | None) -> None:
+        """Quita la figura de la capa y deja el color de fondo en su lugar."""
+        ctx = cairo.Context(self.surface)
+        if background is None:
+            ctx.set_operator(cairo.OPERATOR_DEST_OUT)
+            ctx.set_source_rgba(0, 0, 0, 1)
+        else:
+            ctx.set_source_rgb(*(value / 255.0 for value in background))
+        ctx.mask_surface(self._figure_mask(figure), figure.x, figure.y)
+
+    def _stamp(self, pieces: list[tuple[cairo.ImageSurface, int, int]]) -> None:
+        ctx = cairo.Context(self.surface)
+        for surface, x, y in pieces:
+            ctx.set_source_surface(surface, x, y)
+            ctx.paint()
+
+    def _split(
+        self, figure: cutting.Figure, content: cairo.ImageSurface, plan: cutting.CutPlan
+    ) -> list[tuple[cairo.ImageSurface, int, int]] | None:
+        return cutting.split_figure(
+            figure,
+            content,
+            plan,
+            (self.width, self.height),
+            self._cut_gap(),
+            close=self.cut_close and figure.hollow,
+        )
+
+    def _cut_gap(self) -> int:
+        return max(cutting.MIN_GAP, min(cutting.MAX_GAP, int(self.cut_gap)))
+
+    def pick_figure(self, x: float, y: float) -> bool:
+        """Toma la figura (o pieza) bajo el punto como selección flotante."""
+        self.clear_selection()
+        background = cutting.layer_background(self.surface)
+        ink = cutting.ink_mask(self.surface, background)
+        figure = cutting.figure_at(ink, self.width, self.height, x, y)
+        if figure is None:
+            self._cut_say(f"Ahí no hay ninguna figura en «{self.active_layer.name}».")
+            return False
+        content = self._figure_content(self.surface, 0, 0, figure)
+        self.snapshot()
+        self._erase_figure(figure, background)
+        self.selection = Selection(figure.x, figure.y, figure.w, figure.h, content)
+        self.tool = Tool.SELECT
+        self.dirty = True
+        self._cut_say("Figura tomada: muévela, gírala o divídela.")
+        return True
+
+    def cut_line(self, start: tuple[float, float], end: tuple[float, float]) -> bool:
+        """Corta en dos cada figura que cruza el trazo."""
+        self.clear_selection()
+        background = cutting.layer_background(self.surface)
+        ink = cutting.ink_mask(self.surface, background)
+        plan = cutting.plan_line(start, end, self._cut_gap())
+        jobs = []
+        for figure in cutting.figures_crossed(ink, self.width, self.height, start, end):
+            pieces = self._split(figure, self._figure_content(self.surface, 0, 0, figure), plan)
+            if pieces is not None:
+                jobs.append((figure, pieces))
+        if not jobs:
+            self._cut_say(f"El corte no cruza ninguna figura de «{self.active_layer.name}».")
+            return False
+        self.snapshot()
+        for figure, _pieces in jobs:
+            self._erase_figure(figure, background)
+        for _figure, pieces in jobs:
+            self._stamp(pieces)
+        self.dirty = True
+        self._cut_say("¡Cortada! Haz clic en una pieza para moverla.")
+        return True
+
+    def divide_grid(self, cols: int, rows: int) -> bool:
+        """Divide la figura seleccionada en columnas × filas."""
+        cols, rows = max(1, min(20, int(cols))), max(1, min(20, int(rows)))
+        return self._divide(lambda box, gap: cutting.plan_grid(box, cols, rows, gap))
+
+    def divide_diagonal(self, *, falling: bool = False) -> bool:
+        """Divide de esquina a esquina: ╱, o ╲ con ``falling``."""
+
+        def plan(box: tuple[float, float, float, float], gap: int) -> cutting.CutPlan:
+            x, y, w, h = box
+            if falling:
+                return cutting.plan_line((x, y), (x + w, y + h), gap)
+            return cutting.plan_line((x, y + h), (x + w, y), gap)
+
+        return self._divide(plan)
+
+    def divide_slices(self, count: int) -> bool:
+        """Divide la figura seleccionada en porciones desde el centro."""
+        count = max(2, min(24, int(count)))
+        return self._divide(lambda box, gap: cutting.plan_slices(box, count, gap))
+
+    def _divide(self, make_plan: Callable[[tuple[float, float, float, float], int], cutting.CutPlan]) -> bool:
+        selection = self.selection
+        if selection is None:
+            self._cut_say("Primero haz clic con las tijeras en la figura que quieres dividir.")
+            return False
+        background = cutting.layer_background(self.surface)
+        source = selection.floating
+        if source is None:
+            source = _crop_surface(self.surface, selection.x, selection.y, selection.w, selection.h)
+        figure = cutting.figure_from_region(source, selection.x, selection.y, background)
+        pieces = None
+        if figure is not None:
+            # La figura trae 2 px de margen por lado; la caja real va sin ellos.
+            box = (figure.x + 2.0, figure.y + 2.0, figure.w - 4.0, figure.h - 4.0)
+            content = self._figure_content(source, selection.x, selection.y, figure)
+            pieces = self._split(figure, content, make_plan(box, self._cut_gap()))
+        if figure is None or pieces is None:
+            self._cut_say("Esa selección no se puede dividir así.")
+            return False
+        # snapshot() pega la selección flotante para poder deshacer; las piezas
+        # van sobre la capa tal como estaba debajo de ella.
+        under = _clone_surface(self.surface)
+        self.snapshot()
+        self.active_layer.surface = under
+        if selection.floating is None:
+            self._erase_figure(figure, background)
+        self.selection = None
+        self._stamp(pieces)
+        self.tool = Tool.CUT
+        self.dirty = True
+        self._cut_say(f"{len(pieces)} piezas. Haz clic en una para moverla.")
+        return True
+
     def scale_active_layer(self, factor: float) -> bool:
         if factor <= 0:
             return False
@@ -1451,6 +1603,7 @@ class CanvasModel:
 
     def begin_stroke(self, x: float, y: float, *, secondary: bool = False) -> PaintColor | None:
         color = self.secondary if secondary else self.color
+        self.cut_message = ""
 
         if self.tool == Tool.TEXT:
             return None
@@ -1470,6 +1623,15 @@ class CanvasModel:
             _flood_fill(self.surface, int(x), int(y), color)
             self.dirty = True
             self.notify()
+            return None
+
+        if self.tool == Tool.CUT:
+            # Sin snapshot: solo se guarda si al soltar hay algo que cortar.
+            origin = self.snap_point(x, y)
+            self._cut_press = (x, y)
+            self._shape_origin = origin
+            self._preview = (*origin, *origin)
+            self._stroke_active = True
             return None
 
         if self.tool == Tool.SELECT:
@@ -1576,6 +1738,19 @@ class CanvasModel:
                 self.notify()
             return
 
+        if self.tool == Tool.CUT and self._shape_origin is not None:
+            ox, oy = self._shape_origin
+            if shift:
+                # Con Shift el corte sale recto o a 45°.
+                angle = round(math.atan2(y - oy, x - ox) / (math.pi / 4)) * (math.pi / 4)
+                reach = math.hypot(x - ox, y - oy)
+                x, y = ox + math.cos(angle) * reach, oy + math.sin(angle) * reach
+            else:
+                x, y = self.snap_point(x, y)
+            self._preview = (ox, oy, x, y)
+            self.notify()
+            return
+
         if self.tool in {Tool.BRUSH, Tool.ERASER, Tool.PENCIL}:
             if self._last_point is None:
                 self._last_point = (x, y)
@@ -1620,6 +1795,17 @@ class CanvasModel:
             self._preview = None
             self._stroke_active = False
             self.notify()
+            return
+
+        if self.tool == Tool.CUT:
+            preview, press = self._preview, self._cut_press
+            self._stroke_active = False
+            self._shape_origin = None
+            self._preview = None
+            if math.hypot(x - press[0], y - press[1]) < self.pointer_slop / 2.0:
+                self.pick_figure(*press)
+            elif preview is not None:
+                self.cut_line(preview[:2], preview[2:])
             return
 
         if self.tool in SHAPE_TOOLS and self._shape_origin is not None and self._guide_handles(self.tool):
@@ -1802,6 +1988,20 @@ class CanvasModel:
                 self.brush_size,
                 filled=self.filled_shapes,
             )
+
+        if self.tool == Tool.CUT and self._preview is not None:
+            x0, y0, x1, y1 = self._preview
+            ctx.save()
+            ctx.set_line_width(3.0)
+            ctx.set_source_rgba(1, 1, 1, 0.9)
+            ctx.move_to(x0, y0)
+            ctx.line_to(x1, y1)
+            ctx.stroke_preserve()
+            ctx.set_line_width(1.5)
+            ctx.set_dash([7.0, 4.0])
+            ctx.set_source_rgb(0.85, 0.1, 0.15)
+            ctx.stroke()
+            ctx.restore()
 
         if self.show_grid and self.grid_size > 1:
             step = max(2, int(self.grid_size))

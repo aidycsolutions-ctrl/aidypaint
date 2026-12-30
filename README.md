@@ -17,8 +17,17 @@ Visor de imágenes y editor de dibujo para Linux (GTK 3), con capas (estilo edic
   - *Dividir*: con una figura o un rectángulo seleccionado, en mitades, cuartos, diagonal, porciones
     (como una pizza) o una cuadrícula de columnas × filas.
   - «Separación» son los píxeles entre piezas y «Cerrar contornos» completa la línea del corte en las
-    figuras sin relleno. Dos figuras que se tocan cuentan como una sola: para partir solo una,
-    dibújala en otra capa.
+    figuras sin relleno.
+- **Tomar, girar y ordenar figuras** (herramienta Selección):
+  - Un clic en una figura la toma entera; se arrastra para moverla.
+  - *Girar*: arrastra la bolita verde (`Shift`, de 15° en 15°), o usa ↺ ↻ 90° y «Girar» en el clic derecho.
+  - *Ordenar*: «Al fondo», «Atrás», «Adelante» y «Al frente» (`Ctrl+Mayús+↓`, `Ctrl+↓`, `Ctrl+↑`,
+    `Ctrl+Mayús+↑`). Lo que queda tapado no se pierde: reaparece al mover la figura de delante.
+  - Cada forma, texto o imagen pegada es una figura aparte aunque toque a otra. Los trazos a mano se
+    unen a la figura sobre la que se dibujan. Para mover varias juntas, selecciónalas con un rectángulo.
+  - El orden solo dura mientras el dibujo está abierto: un PNG guardado, o un fotograma de animación al
+    cambiar a otro, es una imagen plana. También se aplana al recortar, cambiar el tamaño del lienzo,
+    fusionar capas o ajustar el brillo de toda la capa. Entonces, las figuras que se tocan pasan a ser una.
 - Zoom: botones +/−, menú Ver, `Ctrl` + rueda, `Ctrl++` / `Ctrl+-` / `Ctrl+0`.
 - Color 1 / Color 2, paleta inferior y «Editar colores…».
 - Abrir / guardar PNG compuesto (también JPEG/BMP).

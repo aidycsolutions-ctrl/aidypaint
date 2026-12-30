@@ -15,6 +15,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Pango, PangoCairo  # noqa: E402
 
 from . import cutting  # noqa: E402
+from . import stack as stacks  # noqa: E402
 from .guide import GuideSession, GuideStep, GuideTemplate, fit_template, step_box  # noqa: E402
 
 # Prefer a color-emoji capable stack when available (Debian: fonts-noto-color-emoji).
@@ -136,6 +137,21 @@ class Selection:
     w: int
     h: int
     floating: cairo.ImageSurface | None = None
+    # Una figura se posa tal cual; un rectángulo tapa también con su fondo.
+    figure: bool = False
+    # Lugar entre las figuras de la capa (0 = al fondo); None = delante de todas.
+    level: int | None = None
+    # Tras soltarla, el objeto en el que quedó, para poder volver a tomarlo.
+    placed: stacks.Placed | None = None
+    # Dibujo sin girar y ángulo acumulado: girar varias veces no lo emborrona.
+    upright: cairo.ImageSurface | None = None
+    angle: float = 0.0
+
+    def redrawn(self, x: int, y: int, floating: cairo.ImageSurface) -> "Selection":
+        """La misma selección con otro dibujo flotante."""
+        return Selection(
+            x, y, floating.get_width(), floating.get_height(), floating, figure=self.figure, level=self.level
+        )
 
     @property
     def right(self) -> int:
@@ -184,6 +200,14 @@ class Selection:
             h = -h
         return Selection(x, y, max(1, w), max(1, h), self.floating)
 
+    def rotate_handle(self, slop: float) -> tuple[float, float]:
+        """Control de giro: encima, o donde quepa si arriba no hay lienzo."""
+        reach = slop * 2.6
+        y = self.y - reach
+        if y < slop * 0.8:
+            y = self.y + min(reach, self.h / 2.0) if self.h > reach * 2 else self.bottom + reach
+        return (self.x + self.w / 2.0, y)
+
 
 @dataclass
 class Layer:
@@ -191,9 +215,11 @@ class Layer:
     surface: cairo.ImageSurface
     visible: bool = True
     opacity: float = 1.0
+    # Las figuras que forman ``surface`` y su orden; None = todavía sin separar.
+    stack: stacks.Stack | None = None
 
     def clone(self) -> "Layer":
-        return Layer(self.name, _clone_surface(self.surface), self.visible, self.opacity)
+        return Layer(self.name, _clone_surface(self.surface), self.visible, self.opacity, self.stack)
 
 
 @dataclass
@@ -648,8 +674,29 @@ def _scale_surface(surface: cairo.ImageSurface, width: int, height: int) -> cair
     return out
 
 
+def _quarter_turns(surface: cairo.ImageSurface, turns: int) -> cairo.ImageSurface:
+    """Giro exacto de 90° en 90°, sin suavizar ningún píxel."""
+    w, h = surface.get_width(), surface.get_height()
+    out = cairo.ImageSurface(cairo.FORMAT_ARGB32, *((h, w) if turns % 2 else (w, h)))
+    ctx = cairo.Context(out)
+    ctx.transform(
+        (
+            cairo.Matrix(),
+            cairo.Matrix(0, 1, -1, 0, h, 0),
+            cairo.Matrix(-1, 0, 0, -1, w, h),
+            cairo.Matrix(0, -1, 1, 0, 0, w),
+        )[turns]
+    )
+    ctx.set_source_surface(surface, 0, 0)
+    ctx.get_source().set_filter(cairo.FILTER_NEAREST)
+    ctx.paint()
+    return out
+
+
 def _rotate_surface(surface: cairo.ImageSurface, degrees: float) -> cairo.ImageSurface:
     radians = math.radians(degrees)
+    if degrees % 90 == 0:
+        return _quarter_turns(surface, int(degrees // 90) % 4)
     w = surface.get_width()
     h = surface.get_height()
     cos_a = abs(math.cos(radians))
@@ -742,6 +789,13 @@ class CanvasModel:
         self._resize_handle: str | None = None
         self._resize_origin_sel: tuple[int, int, int, int] | None = None
         self._resize_source: cairo.ImageSurface | None = None
+        self._press_point: tuple[float, float] | None = None
+        self._rotating: tuple[float, float, float, float] | None = None  # centro, ángulo del puntero, ángulo inicial
+        self._rotate_pointer: tuple[float, float] | None = None
+        # Capa partida por la selección flotante: lo de detrás y lo de delante.
+        self._float_view: tuple[object, int, cairo.ImageSurface, cairo.ImageSurface] | None = None
+        self._stroke_ink: cairo.ImageSurface | None = None
+        self._stroke_stack: stacks.Stack | None = None
         self.pointer_slop = 8.0
         self._cut_press: tuple[float, float] = (0.0, 0.0)
         self._layer_counter = 1
@@ -998,30 +1052,94 @@ class CanvasModel:
         self.selection = None
         self.notify()
 
+    # ── Figuras de la capa activa ────────────────────────────────────────
+
+    def _live_stack(self) -> stacks.Stack | None:
+        """Las figuras ya conocidas de la capa, si la imagen no cambió por otro lado."""
+        layer = self.active_layer
+        if layer.stack is not None and not layer.stack.matches(layer.surface):
+            layer.stack = None
+        return layer.stack
+
+    def _figures(self) -> stacks.Stack:
+        return self._live_stack() or stacks.peel(self.surface)
+
+    def _set_figures(self, stack: stacks.Stack) -> None:
+        layer = self.active_layer
+        layer.stack = stack
+        layer.surface = stack.render()
+
+    def _forget_under(self, before: stacks.Stack | None) -> None:
+        """Lo borrado o perforado se borra también de las figuras tapadas."""
+        if before is not None:
+            mask = stacks.changed(before.render(), self.surface)
+            self._set_figures(before.erased(mask, self.surface))
+
     def _commit_floating_selection(self) -> None:
-        if self.selection is None or self.selection.floating is None:
+        selection = self.selection
+        if selection is None or selection.floating is None:
             return
-        ctx = cairo.Context(self.surface)
-        ctx.set_source_surface(self.selection.floating, self.selection.x, self.selection.y)
-        ctx.paint()
-        self.selection = Selection(
-            self.selection.x,
-            self.selection.y,
-            self.selection.w,
-            self.selection.h,
-            None,
-        )
+        stack = self._figures()
+        if selection.figure:
+            item = stacks.Placed.trimmed(selection.floating, selection.x, selection.y)
+        else:
+            item, margin = stacks.detach(selection.floating, stack.paper)
+            if item is not None:
+                item.x += selection.x
+                item.y += selection.y
+            if 1 in margin:
+                # Selección con fondo: el papel que trae alrededor también tapa.
+                sheet = _blank_surface(self.width, self.height)
+                ctx = cairo.Context(sheet)
+                ctx.set_source_surface(selection.floating, selection.x, selection.y)
+                ctx.paint()
+                mask = stacks.crop_mask(
+                    margin, selection.w, selection.h, -selection.x, -selection.y, self.width, self.height
+                )
+                stack = stack.erased(mask, sheet)
+        if item is not None:
+            count = len(stack.objects)
+            level = count if selection.level is None else min(selection.level, count)
+            stack = stack.insert(level, item)
+        self._set_figures(stack)
+        self.selection = Selection(selection.x, selection.y, selection.w, selection.h, None, placed=item)
         self.dirty = True
+
+    def _floating_layers(self) -> tuple[cairo.ImageSurface, cairo.ImageSurface] | None:
+        """Lo que va detrás y delante de la selección, si no es la de más arriba."""
+        selection, stack = self.selection, self.active_layer.stack
+        if selection is None or selection.floating is None or stack is None:
+            return None
+        if selection.level is None or selection.level >= len(stack.objects):
+            return None
+        view = self._float_view
+        if view is None or view[0] is not stack or view[1] != selection.level:
+            view = (stack, selection.level, stack.below(selection.level), stack.above(selection.level))
+            self._float_view = view
+        return view[2:]
 
     def composite(self, *, include_selection: bool = True) -> cairo.ImageSurface:
         out = _blank_surface(self.width, self.height, opaque_white=True)
         ctx = cairo.Context(out)
-        for layer in self.layers:
+        split = self._floating_layers() if include_selection else None
+        for index, layer in enumerate(self.layers):
             if not layer.visible:
                 continue
-            ctx.set_source_surface(layer.surface, 0, 0)
-            ctx.paint_with_alpha(max(0.0, min(1.0, layer.opacity)))
-        if include_selection and self.selection is not None and self.selection.floating is not None:
+            opacity = max(0.0, min(1.0, layer.opacity))
+            if split is not None and index == self.active:
+                assert self.selection is not None and self.selection.floating is not None
+                ctx.push_group()
+                ctx.set_source_surface(split[0], 0, 0)
+                ctx.paint()
+                ctx.set_source_surface(self.selection.floating, self.selection.x, self.selection.y)
+                ctx.paint()
+                ctx.set_source_surface(split[1], 0, 0)
+                ctx.paint()
+                ctx.pop_group_to_source()
+            else:
+                ctx.set_source_surface(layer.surface, 0, 0)
+            ctx.paint_with_alpha(opacity)
+        if split is None and include_selection and self.selection is not None and self.selection.floating is not None:
             ctx.set_source_surface(self.selection.floating, self.selection.x, self.selection.y)
             ctx.paint()
         return out
@@ -1185,18 +1303,9 @@ class CanvasModel:
     def delete_selection(self) -> bool:
         if self.selection is None:
             return False
-        self.snapshot()
-        if self.selection.floating is not None:
-            self.selection = None
-        else:
-            _clear_rect(
-                self.surface,
-                self.selection.x,
-                self.selection.y,
-                self.selection.w,
-                self.selection.h,
-            )
-            self.selection = None
+        # Tomarla y soltarla en ninguna parte: así no se lleva a las vecinas.
+        self._take_selection()
+        self.selection = None
         self.dirty = True
         self.notify()
         return True
@@ -1206,6 +1315,8 @@ class CanvasModel:
             return None
         if self.selection.floating is not None:
             copied = _clone_surface(self.selection.floating)
+        elif self.selection.placed is not None:
+            copied = _clone_surface(self.selection.placed.surface)
         else:
             copied = _crop_surface(
                 self.surface,
@@ -1233,6 +1344,8 @@ class CanvasModel:
     def paste_surface(self, surface: cairo.ImageSurface, x: int = 0, y: int = 0) -> None:
         self.snapshot()
         self.selection = Selection(x, y, surface.get_width(), surface.get_height(), _clone_surface(surface))
+        # Lo que ya viene recortado (texto, una figura copiada) no trae fondo.
+        self.selection.figure = _read_pixel(surface, 0, 0)[3] == 0
         self.tool = Tool.SELECT
         self.dirty = True
         self.notify()
@@ -1262,7 +1375,7 @@ class CanvasModel:
         else:
             nx, ny = int(x), int(y)
         scaled = _scale_surface(self.selection.floating, new_w, new_h)
-        self.selection = Selection(nx, ny, new_w, new_h, scaled)
+        self.selection = self.selection.redrawn(nx, ny, scaled)
         self.dirty = True
         self.notify()
         return True
@@ -1272,15 +1385,33 @@ class CanvasModel:
             return False
         self._lift_selection()
         assert self.selection is not None and self.selection.floating is not None
-        rotated = _rotate_surface(self.selection.floating, degrees)
-        cx = self.selection.x + self.selection.w / 2.0
-        cy = self.selection.y + self.selection.h / 2.0
-        new_w = rotated.get_width()
-        new_h = rotated.get_height()
-        self.selection = Selection(int(round(cx - new_w / 2)), int(round(cy - new_h / 2)), new_w, new_h, rotated)
+        center = (self.selection.x + self.selection.w / 2.0, self.selection.y + self.selection.h / 2.0)
+        self._turn_selection(self.selection.angle + degrees, center)
         self.dirty = True
         self.notify()
         return True
+
+    def _turn_selection(self, angle: float, center: tuple[float, float]) -> None:
+        """Pone la selección flotante en ``angle`` grados respecto a su dibujo original."""
+        selection = self.selection
+        assert selection is not None and selection.floating is not None
+        if not selection.figure:
+            # Un rectángulo con fondo giraría como una hoja blanca que tapa todo.
+            item, _margin = stacks.detach(selection.floating, self._figures().paper)
+            if item is not None:
+                selection.floating = item.surface
+                selection.x += item.x
+                selection.y += item.y
+                selection.w, selection.h = item.w, item.h
+                center = (selection.x + selection.w / 2.0, selection.y + selection.h / 2.0)
+            selection.figure = True
+        upright = selection.upright or selection.floating
+        angle = angle % 360.0
+        turned = _rotate_surface(upright, angle)
+        self.selection = selection.redrawn(
+            int(round(center[0] - turned.get_width() / 2.0)), int(round(center[1] - turned.get_height() / 2.0)), turned
+        )
+        self.selection.upright, self.selection.angle = upright, angle
 
     def nudge_selection(self, dx: int, dy: int) -> bool:
         """Move the current selection (lifts it if needed)."""
@@ -1316,13 +1447,7 @@ class CanvasModel:
             t = i / float(steps)
             ctx.set_source_surface(src, pad_left + dx * t, pad_top + dy * t)
             ctx.paint()
-        self.selection = Selection(
-            self.selection.x - pad_left,
-            self.selection.y - pad_top,
-            new_w,
-            new_h,
-            out,
-        )
+        self.selection = self.selection.redrawn(self.selection.x - pad_left, self.selection.y - pad_top, out)
         self.dirty = True
         self.notify()
         return True
@@ -1336,11 +1461,13 @@ class CanvasModel:
         # Do not snapshot/commit here: lift already snapshotted and cleared under the selection.
         # DEST_OUT with the floating pixels as mask; then discard the floating piece.
         targets = list(self.layers) if through_all else [self.active_layer]
+        before = self._live_stack()
         for layer in targets:
             ctx = cairo.Context(layer.surface)
             ctx.set_operator(cairo.OPERATOR_DEST_OUT)
             ctx.set_source_surface(self.selection.floating, self.selection.x, self.selection.y)
             ctx.paint()
+        self._forget_under(before)
         self.selection = None
         self.dirty = True
         self.notify()
@@ -1352,38 +1479,10 @@ class CanvasModel:
         self.cut_message = message
         self.notify()
 
-    def _figure_mask(self, figure: cutting.Figure) -> cairo.ImageSurface:
-        mask = figure.solid if self.select_include_background else figure.ink
-        return cutting.mask_surface(mask, figure.w, figure.h)
-
-    def _figure_content(self, source: cairo.ImageSurface, x: int, y: int, figure: cutting.Figure) -> cairo.ImageSurface:
-        """Copia la figura desde ``source``, que está colocada en (x, y)."""
-        out = cairo.ImageSurface(cairo.FORMAT_ARGB32, figure.w, figure.h)
-        ctx = cairo.Context(out)
-        ctx.set_source_surface(source, x - figure.x, y - figure.y)
-        ctx.mask_surface(self._figure_mask(figure), 0, 0)
-        return out
-
-    def _erase_figure(self, figure: cutting.Figure, background: tuple[int, int, int] | None) -> None:
-        """Quita la figura de la capa y deja el color de fondo en su lugar."""
-        ctx = cairo.Context(self.surface)
-        if background is None:
-            ctx.set_operator(cairo.OPERATOR_DEST_OUT)
-            ctx.set_source_rgba(0, 0, 0, 1)
-        else:
-            ctx.set_source_rgb(*(value / 255.0 for value in background))
-        ctx.mask_surface(self._figure_mask(figure), figure.x, figure.y)
-
-    def _stamp(self, pieces: list[tuple[cairo.ImageSurface, int, int]]) -> None:
-        ctx = cairo.Context(self.surface)
-        for surface, x, y in pieces:
-            ctx.set_source_surface(surface, x, y)
-            ctx.paint()
-
     def _split(
         self, figure: cutting.Figure, content: cairo.ImageSurface, plan: cutting.CutPlan
-    ) -> list[tuple[cairo.ImageSurface, int, int]] | None:
-        return cutting.split_figure(
+    ) -> list[stacks.Placed] | None:
+        pieces = cutting.split_figure(
             figure,
             content,
             plan,
@@ -1391,26 +1490,117 @@ class CanvasModel:
             self._cut_gap(),
             close=self.cut_close and figure.hollow,
         )
+        if pieces is None:
+            return None
+        placed = (stacks.Placed.trimmed(surface, x, y) for surface, x, y in pieces)
+        return [item for item in placed if item is not None]
 
     def _cut_gap(self) -> int:
         return max(cutting.MIN_GAP, min(cutting.MAX_GAP, int(self.cut_gap)))
 
-    def pick_figure(self, x: float, y: float) -> bool:
-        """Toma la figura (o pieza) bajo el punto como selección flotante."""
+    def _find_figure(self, stack: stacks.Stack, x: float, y: float) -> tuple[int, cutting.Figure] | None:
+        """La figura visible bajo el punto; si no, la que lo encierra en su hueco."""
+        order = range(len(stack.objects) - 1, -1, -1)
+        for direct in (True, False):
+            for index in order:
+                item = stack.objects[index]
+                if direct and not item.hits(x, y):
+                    continue
+                figure = item.figure_at(x, y)
+                if figure is not None:
+                    return (index, figure)
+        return None
+
+    def pick_figure(self, x: float, y: float, *, quiet: bool = False) -> bool:
+        """Toma la figura (o pieza) bajo el punto como selección flotante.
+
+        ``quiet`` es el clic simple con Selección: no avisa si no hay nada ni
+        toma la foto que hace de fondo.
+        """
         self.clear_selection()
-        background = cutting.layer_background(self.surface)
-        ink = cutting.ink_mask(self.surface, background)
-        figure = cutting.figure_at(ink, self.width, self.height, x, y)
-        if figure is None:
-            self._cut_say(f"Ahí no hay ninguna figura en «{self.active_layer.name}».")
+        stack = self._figures()
+        found = self._find_figure(stack, x, y)
+        inside = 0 <= x < self.width and 0 <= y < self.height
+        if found is None and inside and not quiet and stack.is_photo:
+            stack = stack.lift_photo()
+            found = self._find_figure(stack, x, y)
+        if found is None:
+            if not quiet:
+                self._cut_say(f"Ahí no hay ninguna figura en «{self.active_layer.name}».")
             return False
-        content = self._figure_content(self.surface, 0, 0, figure)
+        index, figure = found
+        content, rest = stack.objects[index].extract(figure)
         self.snapshot()
-        self._erase_figure(figure, background)
-        self.selection = Selection(figure.x, figure.y, figure.w, figure.h, content)
+        self._set_figures(stack.replace(index, *([rest] if rest else [])))
+        level = index + 1 if rest else index
+        self.selection = Selection(figure.x, figure.y, figure.w, figure.h, content, figure=True, level=level)
         self.tool = Tool.SELECT
         self.dirty = True
-        self._cut_say("Figura tomada: muévela, gírala o divídela.")
+        self._cut_say("Figura tomada: muévela, gírala, divídela o envíala atrás.")
+        return True
+
+    def _take_selection(self) -> None:
+        """Deja la selección flotante, con un punto de deshacer justo antes."""
+        selection = self.selection
+        assert selection is not None
+        if selection.floating is None:
+            self._lift_selection()
+            return
+        # snapshot() posa la selección; se guarda la capa sin ella y se recupera.
+        under = self.active_layer.clone()
+        self.snapshot()
+        self.layers[self.active] = under
+        self.selection = selection
+
+    def reorder_selection(self, where: str) -> bool:
+        """Cambia el orden dentro de la capa: "back", "backward", "forward" o "front"."""
+        if self.selection is None:
+            self._cut_say("Primero haz clic en la figura que quieres enviar atrás o traer al frente.")
+            return False
+        if self.selection.floating is None and self.selection.placed is None:
+            # Un rectángulo: importa lo dibujado dentro, no el papel.
+            crop = _crop_surface(
+                self.surface, self.selection.x, self.selection.y, self.selection.w, self.selection.h
+            )
+            if stacks.detach(crop, self._figures().paper)[0] is None:
+                self._cut_say("No hay ningún dibujo en la selección.")
+                return False
+        self._take_selection()
+        selection = self.selection
+        assert selection is not None and selection.floating is not None
+        stack = self._figures()
+        if not selection.figure:
+            item, _margin = stacks.detach(selection.floating, stack.paper)
+            if item is not None:
+                selection = Selection(selection.x + item.x, selection.y + item.y, item.w, item.h, item.surface)
+            selection.figure = True
+            self.selection = selection
+        if self.active_layer.stack is None:
+            self._set_figures(stack)
+        count = len(stack.objects)
+        level = count if selection.level is None else min(selection.level, count)
+        mine = stacks.Placed(selection.floating, selection.x, selection.y)
+        target = level
+        if where == "back":
+            target = 0
+        elif where == "front":
+            target = count
+        elif where == "backward":
+            # Un paso es pasar detrás de la siguiente que la toca; si ninguna, no hay cambio que ver.
+            target = next((i for i in range(level - 1, -1, -1) if stack.objects[i].meets(mine)), 0)
+        elif where == "forward":
+            target = next((i + 1 for i in range(level, count) if stack.objects[i].meets(mine)), count)
+        selection.level = target
+        self.dirty = True
+        said = {
+            "back": "Enviada al fondo.",
+            "backward": "Un paso atrás.",
+            "forward": "Un paso adelante.",
+            "front": "Traída al frente.",
+        }[where]
+        if stack.is_photo and where == "back":
+            said += " Queda delante de la foto, que es el fondo."
+        self._cut_say(said)
         return True
 
     def select_for_menu(self, x: float, y: float) -> bool:
@@ -1422,25 +1612,45 @@ class CanvasModel:
     def cut_line(self, start: tuple[float, float], end: tuple[float, float]) -> bool:
         """Corta en dos cada figura que cruza el trazo."""
         self.clear_selection()
-        background = cutting.layer_background(self.surface)
-        ink = cutting.ink_mask(self.surface, background)
+        stack = self._figures()
         plan = cutting.plan_line(start, end, self._cut_gap())
-        jobs = []
-        for figure in cutting.figures_crossed(ink, self.width, self.height, start, end):
-            pieces = self._split(figure, self._figure_content(self.surface, 0, 0, figure), plan)
-            if pieces is not None:
-                jobs.append((figure, pieces))
-        if not jobs:
+        done = self._cut_objects(stack, plan, start, end)
+        if done is None and stack.is_photo:
+            done = self._cut_objects(stack.lift_photo(), plan, start, end)
+        if done is None:
             self._cut_say(f"El corte no cruza ninguna figura de «{self.active_layer.name}».")
             return False
         self.snapshot()
-        for figure, _pieces in jobs:
-            self._erase_figure(figure, background)
-        for _figure, pieces in jobs:
-            self._stamp(pieces)
+        self._set_figures(done)
         self.dirty = True
         self._cut_say("¡Cortada! Haz clic en una pieza para moverla.")
         return True
+
+    def _cut_objects(
+        self, stack: stacks.Stack, plan: cutting.CutPlan, start: tuple[float, float], end: tuple[float, float]
+    ) -> stacks.Stack | None:
+        """Corta lo que cruza el trazo; si no toca nada, la figura hueca que lo encierra."""
+        for holes in (False, True):
+            objects: list[stacks.Placed] = []
+            count = 0
+            for item in stack.objects:
+                rest: stacks.Placed | None = item
+                pieces: list[stacks.Placed] = []
+                for figure in item.crossed(start, end, holes=holes):
+                    if rest is None:
+                        break
+                    content, left = rest.extract(figure)
+                    parts = self._split(figure, content, plan)
+                    if parts is not None:
+                        pieces += parts
+                        rest = left
+                        count += 1
+                if rest is not None:
+                    objects.append(rest)
+                objects += pieces
+            if count:
+                return stack.with_objects(objects)
+        return None
 
     def divide_grid(self, cols: int, rows: int) -> bool:
         """Divide la figura seleccionada en columnas × filas."""
@@ -1468,16 +1678,25 @@ class CanvasModel:
         selection = self.selection
         if selection is None:
             return None
-        source = selection.floating
-        if source is None:
-            source = _crop_surface(self.surface, selection.x, selection.y, selection.w, selection.h)
-        background = cutting.layer_background(self.surface)
-        figure = cutting.figure_from_region(source, selection.x, selection.y, background)
+        source, x, y, clean = selection.floating, selection.x, selection.y, selection.figure
+        if source is None and selection.placed is not None:
+            source, x, y, clean = selection.placed.surface, selection.placed.x, selection.placed.y, True
+        elif source is None:
+            source = _crop_surface(self.surface, x, y, selection.w, selection.h)
+        item = (
+            stacks.Placed.trimmed(source)
+            if clean
+            else stacks.detach(source, cutting.layer_background(self.surface))[0]
+        )
+        if item is None:
+            return None
+        item = stacks.Placed(item.surface, item.x + x, item.y + y)
+        figure = item.figure
         if figure is None:
             return None
         # La figura trae 2 px de margen por lado; la caja real va sin ellos.
         box = (figure.x + 2.0, figure.y + 2.0, figure.w - 4.0, figure.h - 4.0)
-        return (figure, self._figure_content(source, selection.x, selection.y, figure), box)
+        return (figure, item.extract(figure)[0], box)
 
     def _divide(self, make_plan: Callable[[tuple[float, float, float, float], int], cutting.CutPlan]) -> bool:
         selection = self.selection
@@ -1492,15 +1711,11 @@ class CanvasModel:
         if pieces is None:
             self._cut_say("Esa selección no se puede dividir así.")
             return False
-        # snapshot() pega la selección flotante para poder deshacer; las piezas
-        # van sobre la capa tal como estaba debajo de ella.
-        under = _clone_surface(self.surface)
-        self.snapshot()
-        self.active_layer.surface = under
-        if selection.floating is None:
-            self._erase_figure(figure, cutting.layer_background(self.surface))
+        self._take_selection()
+        level = self.selection.level if self.selection is not None else None
         self.selection = None
-        self._stamp(pieces)
+        stack = self._figures()
+        self._set_figures(stack.insert(len(stack.objects) if level is None else level, *pieces))
         self.tool = Tool.CUT
         self.dirty = True
         self._cut_say(f"{len(pieces)} piezas. Haz clic en una para moverla.")
@@ -1636,7 +1851,12 @@ class CanvasModel:
 
         if self.tool == Tool.FILL:
             self.snapshot()
+            before = self._live_stack()
             _flood_fill(self.surface, int(x), int(y), color)
+            if before is not None:
+                mask = stacks.changed(before.render(), self.surface)
+                if 1 in mask:
+                    self._set_figures(before.filled(mask, self.surface))
             self.dirty = True
             self.notify()
             return None
@@ -1651,7 +1871,20 @@ class CanvasModel:
             return None
 
         if self.tool == Tool.SELECT:
+            self._press_point = (x, y)
             if self.selection is not None:
+                hx, hy = self.selection.rotate_handle(self.pointer_slop)
+                if math.hypot(x - hx, y - hy) <= self.pointer_slop:
+                    self._lift_selection()
+                    if self.selection is None or self.selection.floating is None:
+                        return None
+                    cx = self.selection.x + self.selection.w / 2.0
+                    cy = self.selection.y + self.selection.h / 2.0
+                    self._rotating = (cx, cy, math.degrees(math.atan2(y - cy, x - cx)), self.selection.angle)
+                    self._rotate_pointer = (x, y)
+                    self._stroke_active = True
+                    self.notify()
+                    return None
                 handle = self.selection.handle_at(x, y, slop=self.pointer_slop)
                 if handle is not None:
                     self._lift_selection()
@@ -1696,6 +1929,10 @@ class CanvasModel:
         self._active_color = color
 
         if self.tool in {Tool.BRUSH, Tool.ERASER, Tool.PENCIL}:
+            # Sin figuras separadas aún no hay nada que mantener al día.
+            self._stroke_stack = self._live_stack()
+            if self._stroke_stack is not None and self.tool != Tool.ERASER:
+                self._stroke_ink = _blank_surface(self.width, self.height)
             self._paint_point(x, y, color)
             self.dirty = True
             self.notify()
@@ -1711,9 +1948,15 @@ class CanvasModel:
             ctx.fill()
             return
         paint = PaintColor(color.r, color.g, color.b, color.a * self.brush_opacity)
-        _stroke_setup(ctx, paint, width)
-        ctx.arc(x, y, max(0.5, width / 2.0), 0, 2 * math.pi)
-        ctx.fill()
+        for target in self._stroke_targets():
+            ctx = cairo.Context(target)
+            _stroke_setup(ctx, paint, width)
+            ctx.arc(x, y, max(0.5, width / 2.0), 0, 2 * math.pi)
+            ctx.fill()
+
+    def _stroke_targets(self) -> list[cairo.ImageSurface]:
+        """La capa y, si hay figuras separadas, la hoja aparte con solo este trazo."""
+        return [self.surface] + ([self._stroke_ink] if self._stroke_ink is not None else [])
 
     def _paint_line(self, x0: float, y0: float, x1: float, y1: float, color: PaintColor) -> None:
         width = 1.0 if self.tool == Tool.PENCIL else self.brush_size
@@ -1728,10 +1971,12 @@ class CanvasModel:
             ctx.stroke()
             return
         paint = PaintColor(color.r, color.g, color.b, color.a * self.brush_opacity)
-        _stroke_setup(ctx, paint, width)
-        ctx.move_to(x0, y0)
-        ctx.line_to(x1, y1)
-        ctx.stroke()
+        for target in self._stroke_targets():
+            ctx = cairo.Context(target)
+            _stroke_setup(ctx, paint, width)
+            ctx.move_to(x0, y0)
+            ctx.line_to(x1, y1)
+            ctx.stroke()
 
     def continue_stroke(self, x: float, y: float, *, shift: bool = False) -> None:
         if not self._stroke_active:
@@ -1739,6 +1984,19 @@ class CanvasModel:
         if self.tool == Tool.SELECT:
             if self._resizing_selection and self.selection is not None and self._resize_handle and self._resize_origin_sel:
                 self._apply_resize_drag(x, y, keep_aspect=shift)
+                return
+            if self._rotating is not None and self.selection is not None:
+                cx, cy, grabbed, initial = self._rotating
+                angle = initial + math.degrees(math.atan2(y - cy, x - cx)) - grabbed
+                # Con Shift, de 15° en 15°; sin él, se pega si casi está derecha.
+                straight = round(angle / 15.0) * 15.0
+                if shift or (straight % 90 == 0 and abs(angle - straight) < 2.0):
+                    angle = straight
+                self._rotate_pointer = (x, y)
+                if self.selection.figure or abs(angle - initial) > 0.5:
+                    self._turn_selection(angle, (cx, cy))
+                self.dirty = True
+                self.notify()
                 return
             if self._moving_selection and self.selection is not None and self._move_anchor and self._move_start_pos:
                 dx = int(round(x - self._move_anchor[0]))
@@ -1788,7 +2046,12 @@ class CanvasModel:
             return
 
         if self.tool == Tool.SELECT:
-            if self._resizing_selection:
+            press = self._press_point
+            clicked = press is not None and math.hypot(x - press[0], y - press[1]) < self.pointer_slop / 2.0
+            if self._rotating is not None:
+                self._rotating = None
+                self._rotate_pointer = None
+            elif self._resizing_selection:
                 self._resizing_selection = False
                 self._resize_handle = None
                 self._resize_origin_sel = None
@@ -1799,6 +2062,12 @@ class CanvasModel:
                 self._move_anchor = None
                 self._move_start_pos = None
                 self.dirty = True
+                clicked = clicked and self.selection is not None and self.selection.figure
+                if clicked and press is not None and not self._on_selection_ink(*press):
+                    # Clic en la caja, pero fuera del dibujo: quizá sobre otra figura.
+                    self._stroke_active = False
+                    self.pick_figure(*press, quiet=True)
+                    return
             elif self._select_origin is not None:
                 ox, oy = self._select_origin
                 sx, sy = self.snap_point(x, y)
@@ -1807,6 +2076,14 @@ class CanvasModel:
                     self.selection = sel
                 else:
                     self.selection = None
+                if clicked and press is not None:
+                    # Un clic sin arrastrar toma la figura entera.
+                    self._select_origin = None
+                    self._preview = None
+                    self._stroke_active = False
+                    if not self.pick_figure(*press, quiet=True):
+                        self.notify()
+                    return
             self._select_origin = None
             self._preview = None
             self._stroke_active = False
@@ -1835,7 +2112,8 @@ class CanvasModel:
             sx, sy = self.snap_point(x, y)
             color = getattr(self, "_active_color", self.color)
             paint = PaintColor(color.r, color.g, color.b, color.a * self.brush_opacity)
-            ctx = cairo.Context(self.surface)
+            sheet = _blank_surface(self.width, self.height)
+            ctx = cairo.Context(sheet)
             _draw_shape(
                 ctx,
                 self.tool,
@@ -1847,13 +2125,40 @@ class CanvasModel:
                 self.brush_size,
                 filled=self.filled_shapes,
             )
+            if self.guide_active():
+                # El dibujo guiado se arma como una sola figura.
+                ctx = cairo.Context(self.surface)
+                ctx.set_source_surface(sheet, 0, 0)
+                ctx.paint()
+            else:
+                # Cada forma queda como una figura propia, aunque toque a otras.
+                item = stacks.Placed.trimmed(sheet)
+                if item is not None:
+                    stack = self._figures()
+                    self._set_figures(stack.insert(len(stack.objects), item))
             self.dirty = True
 
+        if self._stroke_stack is not None:
+            before, ink = self._stroke_stack, self._stroke_ink
+            self._stroke_stack = self._stroke_ink = None
+            if ink is None:
+                self._forget_under(before)
+            else:
+                stroke = stacks.Placed.trimmed(ink)
+                if stroke is not None:
+                    self._set_figures(before.drawn(stroke))
         self._stroke_active = False
         self._last_point = None
         self._shape_origin = None
         self._preview = None
         self.notify()
+
+    def _on_selection_ink(self, x: float, y: float) -> bool:
+        selection = self.selection
+        if selection is None or selection.floating is None:
+            return False
+        item = stacks.Placed(selection.floating, selection.x, selection.y)
+        return item.figure is not None and item.figure.contains(x, y)
 
     def _strip_background(self, surface: cairo.ImageSurface) -> cairo.ImageSurface:
         return _make_color_transparent(surface, self.secondary, tolerance=18)
@@ -1873,13 +2178,8 @@ class CanvasModel:
             return True
         bx, by, bw, bh = bounds
         floating = _crop_surface(floating, bx, by, bw, bh)
-        self.selection = Selection(
-            self.selection.x + bx,
-            self.selection.y + by,
-            bw,
-            bh,
-            floating,
-        )
+        self.selection = self.selection.redrawn(self.selection.x + bx, self.selection.y + by, floating)
+        self.selection.figure = True
         self.dirty = True
         self.notify()
         return True
@@ -1888,6 +2188,17 @@ class CanvasModel:
         if self.selection is None or self.selection.floating is not None:
             return
         self.snapshot()
+        before = self._live_stack()
+        placed = self.selection.placed
+        if placed is not None and before is not None and placed in before.objects:
+            # Es la misma figura que se acababa de soltar: se toma ella sola.
+            level = before.objects.index(placed)
+            self._set_figures(before.replace(level))
+            self.selection = Selection(
+                placed.x, placed.y, placed.w, placed.h, _clone_surface(placed.surface), figure=True, level=level
+            )
+            self.dirty = True
+            return
         ox, oy, ow, oh = self.selection.x, self.selection.y, self.selection.w, self.selection.h
         floating = _crop_surface(self.surface, ox, oy, ow, oh)
         if self.select_include_background:
@@ -1903,7 +2214,8 @@ class CanvasModel:
             else:
                 bx, by, bw, bh = bounds
                 floating = _crop_surface(floating, bx, by, bw, bh)
-                self.selection = Selection(ox + bx, oy + by, bw, bh, floating)
+                self.selection = Selection(ox + bx, oy + by, bw, bh, floating, figure=True)
+        self._forget_under(before)
         self.dirty = True
 
     def _apply_resize_drag(self, x: float, y: float, *, keep_aspect: bool = False) -> None:
@@ -1965,7 +2277,7 @@ class CanvasModel:
         nx = int(round(left))
         ny = int(round(top))
         scaled = _scale_surface(self._resize_source, new_w, new_h)
-        self.selection = Selection(nx, ny, new_w, new_h, scaled)
+        self.selection = self.selection.redrawn(nx, ny, scaled)
         self.dirty = True
         self.notify()
 
@@ -2065,7 +2377,38 @@ class CanvasModel:
                     ctx.set_source_rgb(0.05, 0.24, 0.29)
                     ctx.set_line_width(1.0)
                     ctx.stroke()
+                self._draw_rotate_handle(ctx)
             ctx.restore()
+
+    def _draw_rotate_handle(self, ctx: cairo.Context) -> None:
+        """Bolita verde con flecha: arrastrarla gira la selección."""
+        assert self.selection is not None
+        size = self.pointer_slop * 0.75
+        hx, hy = self.selection.rotate_handle(self.pointer_slop)
+        x0, y0 = hx, float(self.selection.y if hy < self.selection.y else self.selection.bottom)
+        if self._rotating is not None and self._rotate_pointer is not None:
+            x0, y0 = self._rotating[:2]
+            hx, hy = self._rotate_pointer
+        ctx.new_path()
+        ctx.set_line_width(size / 6.0)
+        ctx.set_source_rgb(0.05, 0.24, 0.29)
+        if self._rotating is not None or not self.selection.contains(hx, hy):
+            ctx.move_to(x0, y0)
+            ctx.line_to(hx, hy)
+            ctx.stroke()
+        ctx.arc(hx, hy, size, 0, 2 * math.pi)
+        ctx.set_source_rgb(0.24, 0.86, 0.59)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(0.05, 0.24, 0.29)
+        ctx.stroke()
+        ctx.arc(hx, hy, size * 0.5, -math.pi * 0.25, math.pi * 1.25)
+        ctx.stroke()
+        tip_x, tip_y = hx + size * 0.36, hy - size * 0.36
+        ctx.move_to(tip_x - size * 0.4, tip_y - size * 0.1)
+        ctx.line_to(tip_x + size * 0.15, tip_y - size * 0.25)
+        ctx.line_to(tip_x + size * 0.15, tip_y + size * 0.35)
+        ctx.close_path()
+        ctx.fill()
 
     def export_flat_surface(self) -> cairo.ImageSurface:
         self._commit_floating_selection()
